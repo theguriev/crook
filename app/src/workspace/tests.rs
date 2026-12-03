@@ -54314,3 +54314,73 @@ mod unread {
         assert!(tab_menu_offers(&harness.frame(), "Mark as waiting"));
     }
 }
+
+/// The line a chat list has under a name: what a row nobody is at says on
+/// its second line when nothing is asking there.
+mod preview {
+    use super::*;
+    use crate::terminal_model::TerminalUpdate;
+
+    #[test]
+    fn a_prompt_left_with_something_typed_says_so_on_its_row_until_somebody_is_back() {
+        let mut harness = Harness::panel(2);
+        let tabs = harness.tab_ids();
+        let typed_in = harness.focused_pane_id().expect("a pane");
+        harness.workspace_update(|workspace, ctx| {
+            workspace
+                .input(typed_in)
+                .expect("the pane has a prompt")
+                .edit(|editor| editor.insert("kettle on"));
+            ctx.notify();
+        });
+        assert_eq!(harness.field_text(typed_in), "kettle on");
+        assert!(
+            !panel_text(&harness.frame()).contains("Draft:"),
+            "the row in front printed its own prompt back"
+        );
+
+        harness.dispatch_action(TabAction::Select(tabs[0]));
+        let text = panel_text(&harness.frame());
+        assert!(text.contains("Draft: kettle on"), "{text}");
+
+        harness.dispatch_action(TabAction::FocusPane(typed_in));
+        assert!(!panel_text(&harness.frame()).contains("Draft:"));
+    }
+
+    #[test]
+    fn an_unread_row_says_what_the_news_was_until_it_is_read() {
+        let mut harness = Harness::panel(2);
+        let away = harness.panes_of(harness.tab_ids()[0])[0];
+        for status in [AgentStatus::Running, AgentStatus::Idle] {
+            let update = TerminalUpdate::Agent {
+                session: None,
+                pane: away,
+                status,
+                title: None,
+                message: None,
+            };
+            harness
+                .workspace_update(|workspace, ctx| workspace.apply_terminal_update(&update, ctx));
+        }
+        let text = panel_text(&harness.frame());
+        assert!(text.contains("Done"), "{text}");
+
+        harness.dispatch_action(TabAction::FocusPane(away));
+        let text = panel_text(&harness.frame());
+        assert!(!text.contains("Done"), "{text}");
+    }
+
+    #[test]
+    fn a_bell_is_named_on_the_row_it_rang_in() {
+        let mut harness = Harness::panel(2);
+        let away = harness.panes_of(harness.tab_ids()[0])[0];
+        let bell = TerminalUpdate::Bell {
+            pane: away,
+            while_running: false,
+        };
+        harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&bell, ctx));
+
+        let text = panel_text(&harness.frame());
+        assert!(text.contains("Rang the bell"), "{text}");
+    }
+}

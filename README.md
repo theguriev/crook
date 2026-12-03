@@ -728,7 +728,10 @@ Twenty-two features, and the page that configures them:
   to ask, or you marked it — is washed amber. A row with news that asks for nothing — its
   agent finished or failed, a program rang the bell or sent a notification — is **unread**, the
   way a chat is: a badge at its far end and no amber, and its dot goes on saying what the agent
-  said. A folded group's heading counts the unread rows it hides. The
+  said. Its second line says what the news was — `Done`, `Failed`, `Rang the bell`, or the
+  notification's own words — until you look. A row whose prompt you left with something typed
+  and unsent says `Draft: …` there instead, as a chat does, until you are back at it. A folded
+  group's heading counts the unread rows it hides. The
   header counts the two apart, "N waiting" and "N unread", in a chip that goes to the next one
   when pressed, and `cmd-j`
   (`ctrl-shift-j` off macOS) does the same from the keyboard, round the list in the panel's

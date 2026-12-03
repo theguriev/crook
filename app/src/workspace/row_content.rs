@@ -40,6 +40,14 @@
 //! for as long as the pane needs input. Only a question the window could
 //! answer: one it cannot, from a process it cannot place, never speaks for
 //! the agent on its row. See [`RowFacts::asking`].
+//!
+//! When none of those has the line, a row nobody is looking at says the two
+//! things a chat list says under a name — see [`RowFacts::preview`]. What
+//! was typed at its prompt and never sent, as `Draft: git push --force`:
+//! the one fact about a pane that is nowhere else in the window once the
+//! keyboard has left it. And, while the row is unread, what the news was —
+//! `Done`, `Failed`, `Rang the bell` — which is what the badge is a badge
+//! of. Both go the moment somebody looks.
 
 use std::path::Path;
 
@@ -205,6 +213,32 @@ impl RowFacts {
         self
     }
 
+    /// The same, with what a chat list would say under the name on the
+    /// second line of a row nobody is looking at, when nothing has already
+    /// taken it: the `draft` left at its prompt, else — while it is
+    /// [unread](AgentSession::is_unread) — what the news was.
+    ///
+    /// `looking` is whether the row is the one in front of the person, which
+    /// says neither: its prompt is on screen with the draft in it, and
+    /// nothing in it is unseen.
+    ///
+    /// The draft before the news, a chat list's order and for its reason:
+    /// the draft is the person's own unfinished business there, and the row
+    /// still wears its badge for the news.
+    pub(super) fn preview(
+        mut self,
+        session: &AgentSession,
+        looking: bool,
+        draft: Option<&str>,
+    ) -> Self {
+        if self.message.is_none() && !looking {
+            self.message = draft
+                .and_then(draft_line)
+                .or_else(|| news_line(session).map(str::to_owned));
+        }
+        self
+    }
+
     /// The machine the session is on, when it is not this one, as the title
     /// line leads with it.
     pub(super) fn host(&self) -> Option<&str> {
@@ -295,6 +329,48 @@ impl RowFacts {
             Subtitle::Command if self.command_is_the_directory => None,
             Subtitle::Command => Some(RowLine::plain(self.command.clone())),
         }
+    }
+}
+
+/// How much of a draft a row is handed. The row cuts the line to its own
+/// width; this only keeps a pasted file from being shaped whole for one line
+/// of it.
+const DRAFT_CHARACTERS: usize = 200;
+
+/// What a row says for `draft`, the text left unsent at a pane's prompt:
+/// `Draft: ` and its first line with something on it, or `None` for a
+/// prompt with nothing typed.
+///
+/// One line, with its runs of blanks closed up: a heredoc or a pasted block
+/// is a draft too, and the row has one line for it.
+pub(super) fn draft_line(draft: &str) -> Option<String> {
+    let line = draft.lines().find(|line| !line.trim().is_empty())?;
+    let mut said: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((at, _)) = said.char_indices().nth(DRAFT_CHARACTERS) {
+        said.truncate(at);
+    }
+    Some(format!("Draft: {said}"))
+}
+
+/// What the news on an unread row was, in a word or three, or `None` for a
+/// row that is not unread or whose news has words of its own — a
+/// notification's, which [`AgentSession::row_message`] already gave the
+/// line.
+///
+/// Read off the status as well as the cause: the attention outlives the
+/// moment it was set, and an agent that stopped, was not looked at and went
+/// back to work is not done.
+pub(super) fn news_line(session: &AgentSession) -> Option<&'static str> {
+    use crate::tab::Attention;
+
+    if !session.is_unread(false) {
+        return None;
+    }
+    match (session.attention.as_ref()?, session.status) {
+        (Attention::Bell, _) => Some("Rang the bell"),
+        (Attention::StatusChange, AgentStatus::Idle) => Some("Done"),
+        (Attention::StatusChange, AgentStatus::Failed) => Some("Failed"),
+        (Attention::StatusChange | Attention::Notification(_) | Attention::Asked, _) => None,
     }
 }
 
@@ -1140,6 +1216,91 @@ mod naming_tests {
     /// stays what it was. The directory comes back when the message goes,
     /// which `AgentSession::message` ties to the status leaving `NeedsInput`
     /// or `Failed`.
+    #[test]
+    fn a_draft_is_one_line_with_its_blanks_closed_up() {
+        assert_eq!(draft_line(""), None);
+        assert_eq!(draft_line("  \n\t\n"), None, "blanks are not a draft");
+        assert_eq!(
+            draft_line("git   push \t--force").as_deref(),
+            Some("Draft: git push --force")
+        );
+        assert_eq!(
+            draft_line("\n  cat <<EOF\nhello\nEOF").as_deref(),
+            Some("Draft: cat <<EOF"),
+            "the first line with something on it"
+        );
+        let long = "я".repeat(5000);
+        let said = draft_line(&long).expect("a draft");
+        assert_eq!(said.chars().count(), "Draft: ".len() + DRAFT_CHARACTERS);
+    }
+
+    #[test]
+    fn the_news_on_an_unread_row_is_named_and_a_row_that_asks_has_none() {
+        use crate::tab::Attention;
+
+        let mut session = AgentSession::new("agent 1");
+        assert_eq!(news_line(&session), None, "nothing happened");
+
+        session.attention = Some(Attention::StatusChange);
+        assert_eq!(news_line(&session), Some("Done"));
+        session.status = AgentStatus::Failed;
+        assert_eq!(news_line(&session), Some("Failed"));
+        // Stopped, was not looked at, and went back to work: not done.
+        session.status = AgentStatus::Running;
+        assert_eq!(news_line(&session), None);
+
+        session.attention = Some(Attention::Bell);
+        assert_eq!(news_line(&session), Some("Rang the bell"));
+
+        // A notification has words of its own, which already have the line.
+        session.attention = Some(Attention::Notification("tests passed".to_owned()));
+        assert_eq!(news_line(&session), None);
+
+        // A question outranks the news of it.
+        session.attention = Some(Attention::Bell);
+        session.status = AgentStatus::NeedsInput;
+        assert_eq!(news_line(&session), None);
+    }
+
+    #[test]
+    fn a_row_nobody_is_at_says_its_draft_then_its_news_and_the_row_in_front_neither() {
+        use crate::tab::Attention;
+
+        fn preview(session: &AgentSession, looking: bool, draft: Option<&str>) -> Option<String> {
+            facts(session)
+                .preview(session, looking, draft)
+                .description(PrimaryInfo::Command)
+                .map(|line| line.text)
+        }
+
+        let mut session = session("/Users/eugen/work/crook");
+        session.custom_title = Some("deploy".to_owned());
+        session.attention = Some(Attention::StatusChange);
+        let table = facts(&session)
+            .description(PrimaryInfo::Command)
+            .map(|line| line.text);
+
+        assert_eq!(preview(&session, false, None).as_deref(), Some("Done"));
+        assert_eq!(
+            preview(&session, false, Some("git push")).as_deref(),
+            Some("Draft: git push"),
+            "the draft before the news"
+        );
+        assert_eq!(
+            preview(&session, true, Some("git push")),
+            table,
+            "the row in front"
+        );
+
+        // What the agent asks keeps the line from both.
+        session.status = AgentStatus::NeedsInput;
+        session.message = Some("run rm -rf build?".to_owned());
+        assert_eq!(
+            preview(&session, false, Some("git push")).as_deref(),
+            Some("run rm -rf build?")
+        );
+    }
+
     #[test]
     fn what_the_agent_is_waiting_for_takes_the_second_line_while_it_waits() {
         let mut session = session("/Users/eugen/work/crook");
