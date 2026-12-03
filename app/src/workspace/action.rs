@@ -1047,6 +1047,8 @@ pub enum OptionsAction {
     ToggleShowDetailsOnHover,
     /// "Show tab numbers".
     ToggleShowTabNumbers,
+    /// "Sort by recent activity".
+    ToggleSortByActivity,
     /// "Status marks". The page's own: the menu has no row for it.
     SetStatusMarks(StatusMarks),
 }

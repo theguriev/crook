@@ -3052,3 +3052,198 @@ fn a_tab_emoji_is_one_whole_grapheme_or_none() {
     let long = format!("a{}", "\u{301}".repeat(40));
     assert_eq!(TabEmoji::new(&long), None);
 }
+
+mod sorted_by_activity {
+    //! A list kept in order of news, the way a chat list is: what moves,
+    //! what stays, and what comes back when the sort is switched off.
+
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// Says something happened in `tab` at `second`, in its focused pane.
+    fn touch(strip: &mut TabStrip, tab: TabId, second: u64) {
+        let pane = focused_pane(strip, tab);
+        strip
+            .pane_mut(pane)
+            .expect("the pane is open")
+            .session_mut()
+            .touch(UNIX_EPOCH + Duration::from_secs(second));
+    }
+
+    #[test]
+    fn the_tab_with_the_latest_news_goes_first_and_one_with_none_goes_last() {
+        let (mut strip, ids) = strip(4);
+        touch(&mut strip, ids[1], 10);
+        touch(&mut strip, ids[3], 30);
+        touch(&mut strip, ids[2], 20);
+
+        assert_eq!(strip.sort_by_activity(), TabEffect::Changed);
+
+        assert_eq!(order(&strip), [ids[3], ids[2], ids[1], ids[0]]);
+    }
+
+    #[test]
+    fn tabs_nothing_has_happened_in_stay_as_they_were_and_nothing_is_redrawn() {
+        // Switching the sort on in a window that has just opened must not
+        // shuffle it: there is no news to order by yet.
+        let (mut strip, ids) = strip(3);
+
+        assert_eq!(strip.sort_by_activity(), TabEffect::Unchanged);
+
+        assert_eq!(order(&strip), ids);
+    }
+
+    #[test]
+    fn a_pane_s_time_never_goes_backwards() {
+        let (mut strip, ids) = strip(1);
+        touch(&mut strip, ids[0], 20);
+        touch(&mut strip, ids[0], 10);
+
+        assert_eq!(
+            strip.get(ids[0]).and_then(Tab::last_activity),
+            Some(UNIX_EPOCH + Duration::from_secs(20))
+        );
+    }
+
+    #[test]
+    fn a_tab_is_as_recent_as_the_latest_of_its_panes() {
+        // The split's second pane is the one with news, and the tab is
+        // sorted by it though its focused pane has none.
+        let (mut strip, ids) = strip(2);
+        strip.apply(TabAction::Select(ids[0]));
+        strip.apply(TabAction::Split(Direction::Right));
+        let split = panes_of(&strip, ids[0])[1];
+        touch(&mut strip, ids[1], 10);
+        strip
+            .pane_mut(split)
+            .expect("the pane is open")
+            .session_mut()
+            .touch(UNIX_EPOCH + Duration::from_secs(20));
+
+        strip.sort_by_activity();
+
+        assert_eq!(order(&strip), [ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn a_pinned_tab_stays_first_whatever_happens_under_it() {
+        let (mut strip, ids) = strip(3);
+        strip.apply(TabAction::TogglePin(ids[2]));
+        assert_eq!(order(&strip), [ids[2], ids[0], ids[1]]);
+        touch(&mut strip, ids[1], 10);
+
+        strip.sort_by_activity();
+
+        assert_eq!(order(&strip), [ids[2], ids[1], ids[0]]);
+    }
+
+    #[test]
+    fn pinned_tabs_keep_their_own_order_among_themselves() {
+        // The one order a drag still decides in a sorted list.
+        let (mut strip, ids) = strip(3);
+        strip.apply(TabAction::TogglePin(ids[0]));
+        strip.apply(TabAction::TogglePin(ids[1]));
+        let pinned = order(&strip)[..2].to_vec();
+        touch(&mut strip, pinned[1], 30);
+        touch(&mut strip, pinned[0], 10);
+
+        assert_eq!(strip.sort_by_activity(), TabEffect::Unchanged);
+
+        assert_eq!(order(&strip)[..2], pinned);
+    }
+
+    #[test]
+    fn a_group_moves_as_one_to_where_its_latest_member_puts_it() {
+        let (mut strip, ids) = strip(3);
+        strip.apply(TabAction::NewInGroupOf(ids[2]));
+        let group = strip.get(ids[2]).and_then(Tab::group).expect("a group");
+        let members: Vec<TabId> = strip.members(group).map(Tab::id).collect();
+        assert_eq!(order(&strip), [ids[0], ids[1], members[0], members[1]]);
+        touch(&mut strip, ids[0], 10);
+        touch(&mut strip, ids[1], 20);
+        touch(&mut strip, members[1], 30);
+
+        strip.sort_by_activity();
+
+        assert_eq!(
+            order(&strip),
+            [members[1], members[0], ids[1], ids[0]],
+            "the group did not come up whole, its member with the news first"
+        );
+        assert_eq!(strip.blocks().len(), 3, "the sort took the group apart");
+    }
+
+    #[test]
+    fn a_group_with_a_pinned_member_is_not_itself_pinned() {
+        // The pin holds a tab at the front of its group, and not the group
+        // at the front of the list.
+        let (mut strip, ids) = strip(2);
+        strip.apply(TabAction::NewInGroupOf(ids[1]));
+        let group = strip.get(ids[1]).and_then(Tab::group).expect("a group");
+        let members: Vec<TabId> = strip.members(group).map(Tab::id).collect();
+        strip.apply(TabAction::TogglePin(members[1]));
+        touch(&mut strip, members[0], 10);
+        touch(&mut strip, ids[0], 20);
+
+        strip.sort_by_activity();
+
+        assert_eq!(order(&strip), [ids[0], members[1], members[0]]);
+    }
+
+    #[test]
+    fn switching_the_sort_off_gives_back_the_order_the_tabs_were_arranged_in() {
+        let (mut strip, ids) = strip(4);
+        touch(&mut strip, ids[2], 10);
+        touch(&mut strip, ids[3], 20);
+        strip.sort_by_activity();
+        touch(&mut strip, ids[1], 30);
+        strip.sort_by_activity();
+        assert_eq!(order(&strip), [ids[1], ids[3], ids[2], ids[0]]);
+
+        assert_eq!(strip.restore_arrangement(), TabEffect::Changed);
+
+        assert_eq!(order(&strip), ids);
+        assert_eq!(
+            strip.restore_arrangement(),
+            TabEffect::Unchanged,
+            "an arrangement given back was still being kept"
+        );
+    }
+
+    #[test]
+    fn a_tab_opened_while_sorted_goes_after_the_arranged_ones_when_the_sort_ends() {
+        let (mut strip, ids) = strip(2);
+        touch(&mut strip, ids[1], 10);
+        strip.sort_by_activity();
+        strip.apply(TabAction::New);
+        let opened = strip.active_id();
+        touch(&mut strip, opened, 20);
+        strip.sort_by_activity();
+        assert_eq!(order(&strip), [opened, ids[1], ids[0]]);
+
+        strip.restore_arrangement();
+
+        assert_eq!(order(&strip), [ids[0], ids[1], opened]);
+    }
+
+    #[test]
+    fn an_arrangement_with_a_pin_further_down_comes_back_with_it_there() {
+        // `[a, (group), d*, e]`: `d` is pinned at the front of the second
+        // run, which is where pinning put it and where it belongs again —
+        // not at the head of the list, where the sort had it.
+        let (mut strip, ids) = strip(4);
+        let [a, b, d, e] = [ids[0], ids[1], ids[2], ids[3]];
+        strip.apply(TabAction::NewInGroupOf(b));
+        strip.apply(TabAction::TogglePin(d));
+        let arranged = order(&strip);
+        assert_eq!(arranged[0], a);
+        assert_eq!(arranged[3..], [d, e]);
+        touch(&mut strip, e, 10);
+        strip.sort_by_activity();
+        assert_eq!(order(&strip)[..2], [d, e]);
+
+        strip.restore_arrangement();
+
+        assert_eq!(order(&strip), arranged);
+    }
+}

@@ -75,6 +75,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -282,6 +283,17 @@ pub struct TabSnapshot {
     /// number keep their bar order between them, and a tab with none goes
     /// after every tab with one.
     pub recency: Option<usize>,
+    /// Where it was in the order a person arranged the tabs in, while the
+    /// list is sorted by activity instead: `0` for the tab that was first.
+    ///
+    /// The tabs are written in the order they are in, and sorted that is the
+    /// sort's; this is what lets switching the sort off after a restart give
+    /// back the arrangement from before it — see
+    /// [`TabStrip::sort_by_activity`]. On the tab for the reason `recency`
+    /// is. `None` in a window whose list is not sorted, for a tab opened
+    /// since it was, for a closed tab's snapshot, and for a file that
+    /// predates this key.
+    pub arranged: Option<usize>,
 }
 
 /// One cell of a split as the session file keeps it: a pane, or a branch
@@ -386,6 +398,18 @@ pub struct PaneSnapshot {
     /// one that is not a launcher at all comes back as the agent alone.
     #[serde(deserialize_with = "a_name_or_none")]
     pub launcher: Option<String>,
+    /// When something last happened here, in seconds since the Unix epoch:
+    /// see [`AgentSession::last_activity`](crate::tab::AgentSession).
+    ///
+    /// What a list sorted by activity is ordered by, kept so that a window
+    /// that comes back sorts its tabs as they were and each row still says
+    /// when. As of the last save, which news alone does not cause unless it
+    /// moved a tab: a time a little stale after a crash costs less than a
+    /// write of the file for every command. `None` for a pane nothing has
+    /// happened in, and for a file that predates this key; a value that is
+    /// not a number reads as `None`, as [`Self::agent`]'s does.
+    #[serde(deserialize_with = "seconds_or_none")]
+    pub last_activity: Option<u64>,
 }
 
 impl Session {
@@ -453,6 +477,7 @@ impl Session {
             .collect();
         for (snapshot, id) in tabs.iter_mut().zip(&written) {
             snapshot.recency = used.iter().position(|used| used == id);
+            snapshot.arranged = strip.arranged_place(*id);
         }
 
         Self {
@@ -486,6 +511,8 @@ impl Session {
         // The tabs that came back with a place in the order of use, and that
         // place.
         let mut used: Vec<(usize, TabId)> = Vec::new();
+        // And those that came back with a place in a person's arrangement.
+        let mut arranged: Vec<(usize, TabId)> = Vec::new();
 
         // Every directory asked about at once, off this thread and against
         // one deadline, before any pane is built: see [`Present`].
@@ -509,6 +536,9 @@ impl Session {
             last = Some(id);
             if let Some(recency) = snapshot.recency {
                 used.push((recency, id));
+            }
+            if let Some(place) = snapshot.arranged {
+                arranged.push((place, id));
             }
 
             if let Some(group) = snapshot.group
@@ -538,6 +568,12 @@ impl Session {
         // than no window.
         if let Some(active) = active.or(last) {
             strip.finish_restore(active, &used);
+        }
+        // Only a file written with the list sorted names any, and a strip
+        // told of none is one whose order is still a person's.
+        if !arranged.is_empty() {
+            arranged.sort_by_key(|(place, _)| *place);
+            strip.adopt_arrangement(arranged.into_iter().map(|(_, id)| id).collect());
         }
         Some(strip)
     }
@@ -693,6 +729,7 @@ impl TabSnapshot {
             emoji: tab.emoji().map(|emoji| emoji.as_str().to_owned()),
             group: None,
             recency: None,
+            arranged: None,
         })
     }
 
@@ -794,6 +831,10 @@ impl PaneSnapshot {
             flex: pane.flex(),
             agent: launch.as_ref().map(|launch| launch.agent.to_owned()),
             launcher: launch.and_then(|launch| launch.launcher),
+            last_activity: session
+                .last_activity
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map(|since| since.as_secs()),
         }
     }
 
@@ -818,6 +859,11 @@ impl PaneSnapshot {
     fn apply(&self, pane: &mut Pane, present: &Present) {
         pane.set_flex(self.flex);
         pane.session_mut().custom_title = self.custom_title.clone();
+        // Whatever became of the directory: when it happened is a fact about
+        // the row, not about where its shell starts.
+        pane.session_mut().last_activity = self
+            .last_activity
+            .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)));
         // Only a directory that still exists. A repository moved or deleted
         // between two launches would otherwise start a shell in a directory
         // that is not there, which most shells answer by starting in `/` — a
@@ -1002,6 +1048,15 @@ fn a_layout_or_none<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<Vec<LayoutCell>>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+/// A count of seconds, or `None` for any other value — see
+/// [`PaneSnapshot::last_activity`].
+fn seconds_or_none<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_u64())
 }
 
 /// A string, or `None` for any other value — see [`PaneSnapshot::agent`]

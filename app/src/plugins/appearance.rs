@@ -618,6 +618,26 @@ fn rows_category(workspace: &Workspace) -> Vec<Entry> {
     ));
 
     rows.push(widgets::row(
+        Words::new("Sort tabs by recent activity")
+            .with_description(
+                "The tab something last happened in goes to the top: a command or a turn you \
+                 started, or an agent stopping, asking or failing. Pinned tabs stay first, a \
+                 group moves as one, and each row says when. Off gives back the order you \
+                 arranged.",
+            )
+            .with_keywords(&[
+                "sort", "order", "recent", "activity", "latest", "chat", "inbox", "time", "arrange",
+            ]),
+        true,
+        widgets::switch(
+            options.sort_by_activity,
+            Some(OptionsAction::ToggleSortByActivity.into()),
+            state.control(named("sort-by-activity")),
+        ),
+        ui,
+    ));
+
+    rows.push(widgets::row(
         Words::new("Show the PR link chip")
             .with_description(
                 "The pull request the agent in a pane said it opened, as a chip that opens \
