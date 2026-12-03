@@ -4091,8 +4091,9 @@ fn clicking_an_option_changes_it_and_leaves_the_menu_up() {
 
     let rows = menu_option_boxes(&harness.frame());
     // Compact, so: three "Pane title as" rows, two "Additional metadata" rows,
-    // "Show details on hover" and "Show tab numbers".
-    assert_eq!(rows.len(), 7, "the Compact menu draws seven option rows");
+    // "Show details on hover", "Show tab numbers" and "Sort by recent
+    // activity".
+    assert_eq!(rows.len(), 8, "the Compact menu draws eight option rows");
 
     // "Working Directory", the second of the three title options.
     harness.click(center(rows[1]), MouseButton::Left);
@@ -5162,7 +5163,7 @@ fn the_tab_numbers_row_toggles_from_the_menu_and_from_the_page_alike() {
     let mut harness = Harness::with_settings(1, scratch.settings());
     harness.dispatch_option(OptionsAction::TogglePopup);
 
-    // The last row of the menu, under "Show details on hover", in either
+    // Under "Show details on hover" and over the sort's row, in either
     // density.
     let rows = menu_option_boxes(&harness.frame());
     harness.click(center(rows[6]), MouseButton::Left);
@@ -5178,11 +5179,45 @@ fn the_tab_numbers_row_toggles_from_the_menu_and_from_the_page_alike() {
     harness.open_settings_page();
     harness.scroll_settings_page(-100.);
     let switches = settings_switch_boxes(&harness.frame());
-    // Fourth from the end: the detail card's is last, and the two chip
-    // switches sit between it and this one.
-    harness.click(center(switches[switches.len() - 4]), MouseButton::Left);
+    // Fifth from the end: the detail card's is last, and the sort's and
+    // the two chip switches sit between it and this one.
+    harness.click(center(switches[switches.len() - 5]), MouseButton::Left);
     assert!(
         !harness.options().show_tab_numbers,
+        "the page's switch is not the same option"
+    );
+    assert_eq!(
+        harness.saved_options(),
+        harness.options(),
+        "the page wrote something the menu did not"
+    );
+}
+
+#[test]
+fn the_sort_row_toggles_from_the_menu_and_from_the_page_alike() {
+    let scratch = Scratch::new();
+    let mut harness = Harness::with_settings(1, scratch.settings());
+    harness.dispatch_option(OptionsAction::TogglePopup);
+
+    // The last row of the menu, in either density.
+    let rows = menu_option_boxes(&harness.frame());
+    harness.click(center(rows[7]), MouseButton::Left);
+    assert!(
+        harness.options().sort_by_activity,
+        "the menu row did not toggle it"
+    );
+    assert_eq!(checked_rows(&harness.frame()).last(), Some(&7));
+    scratch.written_containing("\"sort_by_activity\": true");
+
+    harness.dispatch_option(OptionsAction::TogglePopup);
+    harness.open_settings_page();
+    harness.scroll_settings_page(-100.);
+    let switches = settings_switch_boxes(&harness.frame());
+    // Fourth from the end, under the tab numbers' and over the two chip
+    // switches and the detail card's.
+    harness.click(center(switches[switches.len() - 4]), MouseButton::Left);
+    assert!(
+        !harness.options().sort_by_activity,
         "the page's switch is not the same option"
     );
     assert_eq!(
@@ -12895,9 +12930,9 @@ fn the_menu_marks_the_chosen_option_and_reserves_the_slot_on_the_others() {
 
     let scene = harness.frame();
     let rows = menu_option_boxes(&scene);
-    assert_eq!(rows.len(), 7, "the Compact menu draws seven option rows");
+    assert_eq!(rows.len(), 8, "the Compact menu draws eight option rows");
     // "Command / Conversation", "Branch" as the subtitle, and the hover row;
-    // the tab numbers are off.
+    // the tab numbers and the sort are off.
     assert_eq!(checked_rows(&scene), vec![0, 3, 5]);
 
     let checked = row_label_x(&scene, rows[0]);
@@ -12936,8 +12971,9 @@ fn every_show_toggle_carries_its_own_check() {
     let scene = harness.frame();
     let rows = menu_option_boxes(&scene);
     // Three "Pane title as", "PR link", "Diff stats", the hover row, and the
-    // tab numbers — which are off, and the one row here that is not a "Show".
-    assert_eq!(rows.len(), 7, "the Expanded menu draws seven option rows");
+    // tab numbers and the sort — which are off, and the two rows here that
+    // are not a "Show".
+    assert_eq!(rows.len(), 8, "the Expanded menu draws eight option rows");
     assert_eq!(checked_rows(&scene), vec![0, 3, 4, 5], "every Show is on");
 
     harness.click(center(rows[4]), MouseButton::Left);
@@ -18427,6 +18463,7 @@ fn the_reset_button_puts_every_tab_option_back_and_then_goes_quiet() {
         show_diff_stats: false,
         show_details_on_hover: false,
         show_tab_numbers: true,
+        sort_by_activity: true,
         status_marks: crate::settings::StatusMarks::Glyphs,
     };
     harness.set_options(everything);
@@ -18441,6 +18478,7 @@ fn the_reset_button_puts_every_tab_option_back_and_then_goes_quiet() {
             && defaults.show_diff_stats != everything.show_diff_stats
             && defaults.show_details_on_hover != everything.show_details_on_hover
             && defaults.show_tab_numbers != everything.show_tab_numbers
+            && defaults.sort_by_activity != everything.sort_by_activity
             && defaults.status_marks != everything.status_marks,
         "a field left at its default proves nothing about resetting it"
     );
@@ -53799,5 +53837,232 @@ mod settings_prose {
         if let Some((clipboard, _held)) = clipboard {
             assert_eq!(clipboard.read().as_deref(), Some(command));
         }
+    }
+}
+
+mod sorted_by_activity {
+    //! "Sort by recent activity": the list as a chat list, where the tab
+    //! something last happened in is the one on top.
+
+    use super::*;
+    use crate::terminal_model::TerminalUpdate;
+
+    /// Applies one update the way the model's subscription does.
+    fn apply(harness: &mut Harness, update: TerminalUpdate) {
+        harness.workspace_update(|workspace, ctx| {
+            workspace.apply_terminal_update(&update, ctx);
+        });
+    }
+
+    /// The agent in `pane` says `status`, through its hook.
+    fn report(harness: &mut Harness, pane: PaneId, status: AgentStatus) {
+        apply(
+            harness,
+            TerminalUpdate::Agent {
+                session: None,
+                pane,
+                status,
+                title: None,
+                message: None,
+            },
+        );
+    }
+
+    /// A command that ran in `pane` ended.
+    fn finished(harness: &mut Harness, pane: PaneId) {
+        apply(
+            harness,
+            TerminalUpdate::CommandFinished {
+                pane,
+                command: Some("ls".to_owned()),
+                exit: Some(0),
+                took: None,
+                ran: true,
+                directory: None,
+            },
+        );
+    }
+
+    fn sort(harness: &mut Harness) {
+        harness.dispatch_option(OptionsAction::ToggleSortByActivity);
+    }
+
+    /// The pointer arrives on, or leaves, `pane`'s row.
+    fn hover(harness: &mut Harness, pane: PaneId, entered: bool) {
+        harness.dispatch_workspace_action(WorkspaceAction::HoverRow { pane, entered });
+    }
+
+    /// The one pane of each tab, in the order the tabs are in.
+    fn panes(harness: &Harness) -> Vec<PaneId> {
+        harness.pane_ids()
+    }
+
+    /// A window of `count` tabs with its list sorted, and the tabs and
+    /// their panes in the order that left them in: the harness opens each
+    /// after the last, and a tab opened is news, so the newest is first.
+    fn sorted(count: usize) -> (Harness, Vec<TabId>, Vec<PaneId>) {
+        let mut harness = Harness::new(count);
+        let opened = harness.tab_ids();
+        sort(&mut harness);
+        let tabs = harness.tab_ids();
+        assert_eq!(
+            tabs,
+            opened.iter().rev().copied().collect::<Vec<_>>(),
+            "a sorted list did not put the tab opened last first"
+        );
+        let panes = panes(&harness);
+        (harness, tabs, panes)
+    }
+
+    #[test]
+    fn an_agent_that_stops_behind_the_window_brings_its_tab_to_the_top() {
+        let (mut harness, tabs, panes) = sorted(3);
+        let active = harness.active_id();
+        assert_eq!(active, tabs[0]);
+
+        report(&mut harness, panes[2], AgentStatus::Running);
+        report(&mut harness, panes[2], AgentStatus::Idle);
+
+        assert_eq!(harness.tab_ids(), [tabs[2], tabs[0], tabs[1]]);
+        assert_eq!(
+            harness.active_id(),
+            active,
+            "the selection went with the order instead of staying on its tab"
+        );
+    }
+
+    #[test]
+    fn a_command_run_in_the_tab_on_screen_is_news_there_too() {
+        // What a person says in a conversation lifts it as much as the
+        // answer does.
+        let (mut harness, tabs, panes) = sorted(3);
+        harness.dispatch_action(TabAction::Select(tabs[2]));
+        finished(&mut harness, panes[1]);
+        assert_eq!(harness.tab_ids(), [tabs[1], tabs[0], tabs[2]]);
+
+        apply(
+            &mut harness,
+            TerminalUpdate::Running(panes[2], Some("cargo build".to_owned())),
+        );
+
+        assert_eq!(harness.tab_ids(), [tabs[2], tabs[1], tabs[0]]);
+    }
+
+    #[test]
+    fn an_agent_saying_running_again_is_not_news() {
+        // It says so around every tool it calls, and a tab that went back
+        // over one that stopped since would bury the news under the noise.
+        let (mut harness, tabs, panes) = sorted(2);
+        report(&mut harness, panes[1], AgentStatus::Running);
+        report(&mut harness, panes[0], AgentStatus::Running);
+        assert_eq!(harness.tab_ids(), [tabs[0], tabs[1]]);
+        let said = |harness: &Harness| {
+            harness.workspace.read(&harness.app, |workspace, _| {
+                workspace.tabs().get(tabs[1]).and_then(Tab::last_activity)
+            })
+        };
+        let before = said(&harness);
+
+        report(&mut harness, panes[1], AgentStatus::Running);
+
+        assert_eq!(said(&harness), before);
+        assert_eq!(harness.tab_ids(), [tabs[0], tabs[1]]);
+    }
+
+    #[test]
+    fn a_list_that_is_not_sorted_stays_put_and_still_remembers_the_news() {
+        let mut harness = Harness::new(3);
+        let tabs = harness.tab_ids();
+        let panes = panes(&harness);
+        finished(&mut harness, panes[0]);
+        finished(&mut harness, panes[1]);
+        assert_eq!(harness.tab_ids(), tabs, "an unsorted list moved");
+
+        // Switched on, it is ordered by what happened before it was.
+        sort(&mut harness);
+        assert_eq!(harness.tab_ids(), [tabs[1], tabs[0], tabs[2]]);
+
+        // And switched off, it is the arrangement from before again.
+        sort(&mut harness);
+        assert_eq!(harness.tab_ids(), tabs);
+    }
+
+    #[test]
+    fn a_tab_opened_in_a_sorted_list_opens_on_top() {
+        let (mut harness, tabs, panes) = sorted(2);
+        finished(&mut harness, panes[1]);
+        assert_eq!(harness.tab_ids(), [tabs[1], tabs[0]]);
+
+        harness.dispatch_action(TabAction::New);
+
+        let opened = harness.active_id();
+        assert_eq!(harness.tab_ids(), [opened, tabs[1], tabs[0]]);
+    }
+
+    #[test]
+    fn the_list_holds_still_under_the_pointer_and_sorts_when_it_leaves() {
+        let (mut harness, tabs, panes) = sorted(3);
+        hover(&mut harness, panes[0], true);
+
+        finished(&mut harness, panes[1]);
+        assert_eq!(
+            harness.tab_ids(),
+            tabs,
+            "a row moved under the pointer, and the press on its way down with it"
+        );
+
+        // On to the next row: a leave and an arrival, and still on the list.
+        hover(&mut harness, panes[0], false);
+        hover(&mut harness, panes[2], true);
+        harness.settle_for(std::time::Duration::from_millis(600), |_| false);
+        assert_eq!(harness.tab_ids(), tabs, "the list sorted between two rows");
+
+        hover(&mut harness, panes[2], false);
+        harness.settle_for(std::time::Duration::from_secs(5), |harness| {
+            harness.tab_ids() != tabs
+        });
+        assert_eq!(harness.tab_ids(), [tabs[1], tabs[0], tabs[2]]);
+    }
+
+    #[test]
+    fn switching_the_sort_on_does_not_wait_for_the_pointer() {
+        // The switch is in a menu over the list, and the pointer that
+        // pressed it may well be over a row: a list that waited would look
+        // like a switch that did nothing.
+        let mut harness = Harness::new(2);
+        let tabs = harness.tab_ids();
+        let panes = panes(&harness);
+        finished(&mut harness, panes[1]);
+        hover(&mut harness, panes[0], true);
+
+        sort(&mut harness);
+
+        assert_eq!(harness.tab_ids(), [tabs[1], tabs[0]]);
+    }
+
+    #[test]
+    fn a_row_says_when_only_in_a_sorted_list() {
+        let mut harness = Harness::new(2);
+        let panes = panes(&harness);
+        finished(&mut harness, panes[0]);
+        let at = harness.workspace.read(&harness.app, |workspace, _| {
+            workspace
+                .tabs()
+                .pane(panes[0])
+                .and_then(|pane| pane.session().last_activity)
+                .expect("the command was news")
+        });
+        let label = crate::workspace::row_content::activity_label(at, at);
+        assert!(
+            !panel_text(&harness.frame()).contains(&label),
+            "an arranged list printed a time on its rows"
+        );
+
+        sort(&mut harness);
+
+        assert!(
+            panel_text(&harness.frame()).contains(&label),
+            "a sorted list did not say when its first row had news"
+        );
     }
 }

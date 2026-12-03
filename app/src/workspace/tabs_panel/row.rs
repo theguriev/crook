@@ -63,7 +63,7 @@ use crate::theme::theme;
 
 use super::super::action::{TabMenuAction, WorkspaceAction};
 use super::super::row_content::{
-    Chips, DetailSection, RowFacts, detail_card, detail_panes, metadata_line,
+    Chips, DetailSection, RowFacts, activity_label, detail_card, detail_panes, metadata_line,
 };
 use super::super::tooltip::{Named, TipKey};
 use super::super::view::Workspace;
@@ -109,6 +109,9 @@ const SUBTITLE_SIZE: f32 = crate::style::text::CAPTION;
 /// caption makes `Expanded` look like a taller `Compact` instead of a
 /// different row.
 const DESCRIPTION_SIZE: f32 = crate::style::text::BODY;
+
+/// The time a row in a list sorted by activity says something last happened.
+const ACTIVITY_SIZE: f32 = crate::style::text::CAPTION;
 
 /// The gap between a `Compact` row's two lines.
 const COMPACT_LINE_GAP: f32 = 1.;
@@ -268,6 +271,18 @@ pub(super) fn render(
             is_selected.then_some("crook/tabs/close-tab"),
         ),
     };
+    // Only in a list sorted by it, where it is what the order means; in a
+    // list a person arranged it would be one more fact on every row that
+    // explains nothing about where the row is. The tab's under `Tabs`, where
+    // the row stands for all of its panes and is placed by the latest.
+    let activity = options
+        .sort_by_activity
+        .then(|| match options.granularity {
+            Granularity::Panes => session.last_activity,
+            Granularity::Tabs => tab_data.last_activity(),
+        })
+        .flatten()
+        .map(|at| activity_label(at, std::time::SystemTime::now()));
     let close_state = interaction.close.clone();
     let guard = interaction.close.clone();
     let link = interaction.pull_request.clone();
@@ -283,19 +298,30 @@ pub(super) fn render(
             close_state.lock().reset_interaction_state();
         }
 
+        let mut content = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_spacing(ICON_GAP)
+            // Warp's rule: the icon reads as a heading beside a multi-line
+            // column and as a bullet beside a single line.
+            .with_cross_axis_alignment(if body.is_multiline {
+                CrossAxisAlignment::Start
+            } else {
+                CrossAxisAlignment::Center
+            })
+            .with_child(crate::plugins::tabs::mark(workspace, &row, app))
+            .with_child(Expanded::new(1., body.column).finish());
+        // At the far end of the title's line, where a chat list has it, and
+        // in the caption's size and the muted colour: it is read after the
+        // name, by somebody asking why the row is where it is.
+        if let Some(activity) = activity {
+            content.add_child(
+                Text::new(activity, ui, ACTIVITY_SIZE)
+                    .with_color(theme().text_muted)
+                    .finish(),
+            );
+        }
         row_shell(
-            Flex::row()
-                .with_main_axis_size(MainAxisSize::Max)
-                .with_spacing(ICON_GAP)
-                // Warp's rule: the icon reads as a heading beside a multi-line
-                // column and as a bullet beside a single line.
-                .with_cross_axis_alignment(if body.is_multiline {
-                    CrossAxisAlignment::Start
-                } else {
-                    CrossAxisAlignment::Center
-                })
-                .with_child(crate::plugins::tabs::mark(workspace, &row, app))
-                .with_child(Expanded::new(1., body.column).finish())
+            content
                 .with_child(close_slot(
                     close_action,
                     close_state.clone(),

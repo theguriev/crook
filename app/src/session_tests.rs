@@ -4,7 +4,7 @@
 //! shape, and restoring one is arithmetic over a strip.
 
 use super::*;
-use crate::tab::{Direction, TabAction};
+use crate::tab::{Direction, TabAction, TabEffect};
 
 /// A strip of one tab, split `panes` ways to the right.
 fn split(panes: usize) -> TabStrip {
@@ -2135,4 +2135,98 @@ fn directories_that_all_answer_are_not_waited_on_past_their_answers() {
     );
     assert!(present.holds(Path::new("/a")) && present.holds(Path::new("/b")));
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// Says something happened in `tab`'s focused pane at `second`.
+fn touch(strip: &mut TabStrip, tab: TabId, second: u64) {
+    let pane = strip
+        .get(tab)
+        .expect("the tab is open")
+        .panes()
+        .focused_id();
+    strip
+        .pane_mut(pane)
+        .expect("the pane is open")
+        .session_mut()
+        .touch(std::time::UNIX_EPOCH + std::time::Duration::from_secs(second));
+}
+
+#[test]
+fn a_sorted_list_comes_back_sorted_with_its_times_and_the_arrangement_under_it() {
+    // The file is written in the order the tabs are in, which sorted is the
+    // sort's. What it must also keep is when each pane had news — or the
+    // window that comes back cannot sort the next thing that happens against
+    // them — and the order they were arranged in, or switching the sort off
+    // after a restart gives back nothing.
+    let mut strip = TabStrip::new();
+    for _ in 1..4 {
+        strip.apply(TabAction::New);
+    }
+    let ids: Vec<TabId> = strip.iter().map(Tab::id).collect();
+    let names: Vec<String> = strip.iter().map(|tab| tab.name().to_owned()).collect();
+    touch(&mut strip, ids[1], 100);
+    touch(&mut strip, ids[3], 300);
+    touch(&mut strip, ids[2], 200);
+    strip.sort_by_activity();
+    let sorted = [&names[3], &names[2], &names[1], &names[0]];
+    assert_eq!(strip.iter().map(Tab::name).collect::<Vec<_>>(), sorted);
+
+    let mut restored = Session::of(&strip, None).restore().expect("four tabs");
+
+    assert_eq!(restored.iter().map(Tab::name).collect::<Vec<_>>(), sorted);
+    assert_eq!(
+        restored
+            .iter()
+            .map(|tab| tab.last_activity())
+            .collect::<Vec<_>>(),
+        [Some(300), Some(200), Some(100), None].map(|second| second
+            .map(|second| std::time::UNIX_EPOCH + std::time::Duration::from_secs(second))),
+    );
+    // Sorted already, and still keeping the arrangement it was sorted out of.
+    assert_eq!(restored.sort_by_activity(), TabEffect::Unchanged);
+    assert_eq!(restored.restore_arrangement(), TabEffect::Changed);
+    assert_eq!(
+        restored.iter().map(Tab::name).collect::<Vec<_>>(),
+        names.iter().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_list_that_was_never_sorted_writes_no_arrangement_and_keeps_none() {
+    let mut strip = TabStrip::new();
+    strip.apply(TabAction::New);
+
+    let session = Session::of(&strip, None);
+
+    assert!(session.tabs.iter().all(|tab| tab.arranged.is_none()));
+    let mut restored = session.restore().expect("two tabs");
+    assert_eq!(restored.restore_arrangement(), TabEffect::Unchanged);
+}
+
+#[test]
+fn a_time_that_is_not_a_number_costs_the_time_and_not_the_tab() {
+    let session: Session = serde_json::from_str(
+        r#"{
+            "tabs": [
+                {"name": "a", "panes": [{"title": "a", "flex": 1.0, "last_activity": "noon"}]},
+                {"name": "b", "panes": [{"title": "b", "flex": 1.0, "last_activity": -4}]},
+                {"name": "c", "panes": [{"title": "c", "flex": 1.0, "last_activity": 60}]}
+            ]
+        }"#,
+    )
+    .expect("reads whole");
+
+    let restored = session.restore().expect("three tabs");
+
+    assert_eq!(
+        restored
+            .iter()
+            .map(|tab| tab.last_activity())
+            .collect::<Vec<_>>(),
+        [
+            None,
+            None,
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(60))
+        ]
+    );
 }

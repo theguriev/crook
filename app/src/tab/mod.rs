@@ -27,7 +27,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crook_terminal::AgentReport;
 
@@ -592,6 +592,19 @@ pub struct AgentSession {
     /// pane it names is gone when the window is, and the pane that comes back
     /// in its place was opened by the restore.
     pub spawned_by: Option<Lineage>,
+
+    /// When something last happened here that a person would call news: a
+    /// command or a turn they started, or the agent stopping, asking,
+    /// failing, ringing or sending a notification.
+    ///
+    /// What "Sort by recent activity" orders the list by and the time a row
+    /// prints while it does — a chat list's rule, where the conversation
+    /// somebody last spoke in is the one on top. Not output: an agent at work
+    /// writes without pause, and a list ordered by that would never hold
+    /// still. Not a look either, which is news to nobody. The wall clock
+    /// rather than an [`Instant`], because it is printed as a time of day and
+    /// kept in the session file. Written through [`Self::touch`].
+    pub last_activity: Option<SystemTime>,
 }
 
 /// Where a pane opened by `crook tab new` came from.
@@ -688,6 +701,19 @@ impl AgentSession {
             spawned_by: None,
             restored_agent: None,
             asking: None,
+            last_activity: None,
+        }
+    }
+
+    /// Records that something happened here at `at`: see
+    /// [`Self::last_activity`].
+    ///
+    /// Never backwards. The wall clock can be set back under a running
+    /// window, and a tab that had news after another must not sort under it
+    /// for that.
+    pub fn touch(&mut self, at: SystemTime) {
+        if self.last_activity.is_none_or(|last| last < at) {
+            self.last_activity = Some(at);
         }
     }
 
@@ -720,6 +746,7 @@ impl AgentSession {
             restored_agent,
             asking,
             spawned_by,
+            last_activity,
         } = self;
         *title == other.title
             && *derived_title == other.derived_title
@@ -736,6 +763,7 @@ impl AgentSession {
             && *restored_agent == other.restored_agent
             && *asking == other.asking
             && *spawned_by == other.spawned_by
+            && *last_activity == other.last_activity
     }
 
     /// Where the pane's shell last said it was, on whichever machine that is.
@@ -1288,6 +1316,19 @@ impl Tab {
         self.emoji = emoji;
     }
 
+    /// When something last happened in any of its panes: the latest of
+    /// their [`AgentSession::last_activity`], or `None` when nothing has
+    /// happened in any of them.
+    ///
+    /// A tab's place in a list sorted by activity, and the time its row
+    /// prints where one row stands for the whole tab.
+    pub fn last_activity(&self) -> Option<SystemTime> {
+        self.panes
+            .iter()
+            .filter_map(|pane| pane.session().last_activity)
+            .max()
+    }
+
     /// The panes it holds, in render order. Never empty.
     pub fn panes(&self) -> &PaneGroup {
         &self.panes
@@ -1537,6 +1578,17 @@ pub struct TabStrip {
     /// to its right. Long-lived agent sessions make that the better answer;
     /// browsers pick the neighbour because their tabs are disposable.
     mru: Vec<TabId>,
+    /// The order the tabs were in when the list was last a person's to
+    /// arrange, while it is sorted by activity; `None` while it is theirs.
+    ///
+    /// Sorting moves the tabs themselves rather than only what the panel
+    /// draws, so that the number a row leads with, the chord that selects by
+    /// it, next and previous, and the session file all mean the order on
+    /// screen without each being told of a second one. This is what that
+    /// costs: the arrangement somebody dragged their tabs into, kept so that
+    /// switching the sort off gives it back. See
+    /// [`Self::sort_by_activity`] and [`Self::restore_arrangement`].
+    arranged: Option<Vec<TabId>>,
     /// How many sessions this strip has ever opened, which is what the next
     /// one is named after — a tab's, or a pane's within a tab. Naming from
     /// `len()` instead repeats a name as soon as one in the middle is closed,
@@ -1563,6 +1615,7 @@ impl TabStrip {
             groups: Vec::new(),
             active: id,
             mru: vec![id],
+            arranged: None,
             opened: 1,
         }
     }
@@ -1582,6 +1635,7 @@ impl TabStrip {
             groups: Vec::new(),
             active: TabId::next(),
             mru: Vec::new(),
+            arranged: None,
             opened: 0,
         }
     }
@@ -2085,6 +2139,116 @@ impl TabStrip {
             .iter()
             .filter(|tab| tab.pinned)
             .count()
+    }
+
+    /// Puts the tabs in order of activity, the one with the latest news
+    /// first, the way a chat list is ordered. Answers whether anything moved.
+    ///
+    /// What moves is a block: a group goes as one, at the place its most
+    /// recent member earns, and its members are sorted the same way inside
+    /// it — a group is a contiguous run that says several tabs are one piece
+    /// of work, and news in one of them is news about the work. Pinned tabs
+    /// stay where pinning put them: an ungrouped one ahead of everything
+    /// else, a grouped one at the front of its group, and in the order they
+    /// were in among themselves, which is the one order a drag still
+    /// decides. A tab nothing has happened in goes after every tab something
+    /// has, and tabs that tie keep the order they had.
+    ///
+    /// The first sort writes down the order it found, for
+    /// [`Self::restore_arrangement`] to give back.
+    pub fn sort_by_activity(&mut self) -> TabEffect {
+        if self.arranged.is_none() {
+            self.arranged = Some(self.tabs.iter().map(Tab::id).collect());
+        }
+        self.reorder(true, |tab| std::cmp::Reverse(tab.last_activity()))
+    }
+
+    /// Puts the tabs back in the order they were in before
+    /// [`Self::sort_by_activity`] first moved them, as near as the strip that
+    /// is left allows, and lets go of that order: the list is a person's to
+    /// arrange again.
+    ///
+    /// As near as, because tabs have opened, closed and changed group since.
+    /// A tab opened meanwhile was never arranged and goes after those that
+    /// were, in the order it has now; a group goes where the first of its
+    /// members was.
+    pub fn restore_arrangement(&mut self) -> TabEffect {
+        let Some(arranged) = self.arranged.take() else {
+            return TabEffect::Unchanged;
+        };
+        let place = |tab: &Tab| {
+            arranged
+                .iter()
+                .position(|id| *id == tab.id())
+                .unwrap_or(usize::MAX)
+        };
+        self.reorder(false, place)
+    }
+
+    /// Where `tab` was in a person's own arrangement, while the list is
+    /// sorted by activity and it had a place in one. What the session file
+    /// keeps of [`Self::arranged`].
+    pub fn arranged_place(&self, tab: TabId) -> Option<usize> {
+        self.arranged.as_ref()?.iter().position(|id| *id == tab)
+    }
+
+    /// Takes the arrangement a session file kept: `order` is the tabs that
+    /// had a place in it, in that order.
+    ///
+    /// The restoring path's counterpart to [`Self::sort_by_activity`]'s
+    /// first call. The tabs came back in the sorted order the file wrote, and
+    /// this is what lets switching the sort off after a restart still give
+    /// back the order they were dragged into before it.
+    pub(crate) fn adopt_arrangement(&mut self, order: Vec<TabId>) {
+        self.arranged = Some(order);
+    }
+
+    /// Sorts the blocks by the least `key` among their tabs, and a group's
+    /// members by their own, leaving ties as they were. Answers whether
+    /// anything moved.
+    ///
+    /// With `pins_lead`, pins come before any key: an ungrouped pinned tab
+    /// goes ahead of every other block, a group's pinned members ahead of
+    /// its others, and a group is placed as an unpinned block whatever it
+    /// holds, since a pin inside one holds a tab at the front of the group
+    /// and not the group at the front of the list. Without it the key is the
+    /// whole order, which is what putting an arrangement back wants: a tab
+    /// pinned at the front of a run further down was there, and belongs
+    /// there again. One walk over the blocks, so a group cannot be split by
+    /// it, and [`Self::settle_pins`] after, for the runs the new order
+    /// joined.
+    fn reorder<K: Ord>(&mut self, pins_lead: bool, key: impl Fn(&Tab) -> K) -> TabEffect {
+        let before: Vec<TabId> = self.tabs.iter().map(Tab::id).collect();
+
+        let mut blocks: Vec<Vec<Tab>> = Vec::new();
+        for tab in std::mem::take(&mut self.tabs) {
+            match blocks.last_mut() {
+                Some(block) if tab.group.is_some() && block[0].group == tab.group => {
+                    block.push(tab);
+                }
+                _ => blocks.push(vec![tab]),
+            }
+        }
+        // A tab the pins hold has no key at all, which is what keeps the
+        // pinned in the order they were in among themselves: `None` is less
+        // than any key, and the sort is stable.
+        let held = |tab: &Tab| pins_lead && tab.pinned;
+        for block in &mut blocks {
+            block.sort_by_key(|tab| (!held(tab)).then(|| key(tab)));
+        }
+        // A block is never empty: each was made around a tab.
+        blocks.sort_by_key(|block| {
+            let leads = block[0].group.is_none() && held(&block[0]);
+            (!leads).then(|| block.iter().map(&key).min())
+        });
+        self.tabs = blocks.into_iter().flatten().collect();
+        self.settle_pins();
+
+        if self.tabs.iter().map(Tab::id).eq(before) {
+            TabEffect::Unchanged
+        } else {
+            TabEffect::Changed
+        }
     }
 
     /// Puts every block's pinned tabs back in front of its unpinned ones,

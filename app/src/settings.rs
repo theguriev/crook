@@ -812,6 +812,12 @@ pub struct TabOptions {
     /// it by. Crook's own, with no Warp key behind it: once tabs are named the
     /// chord is blind without it.
     pub show_tab_numbers: bool,
+    /// "Sort by recent activity" — whether the list is kept in order of
+    /// news, the tab something last happened in on top, rather than in the
+    /// order a person arranged it. Crook's own: a chat list's rule, for a
+    /// list of conversations with agents. Off, because a terminal's tabs
+    /// have always stayed where they were put.
+    pub sort_by_activity: bool,
     /// "Status marks" — whether the mark at the head of a row says its status
     /// as a disc or as a glyph. Crook's own, like the numbers: Warp's rows
     /// carry both a glyph and a ring, and this file has one mark to spend.
@@ -838,6 +844,7 @@ impl Default for TabOptions {
             show_diff_stats: true,
             show_details_on_hover: true,
             show_tab_numbers: false,
+            sort_by_activity: false,
             status_marks: StatusMarks::default(),
         }
     }
@@ -2993,6 +3000,7 @@ mod tests {
             show_diff_stats: false,
             show_details_on_hover: false,
             show_tab_numbers: true,
+            sort_by_activity: true,
             status_marks: StatusMarks::Glyphs,
         }
     }
@@ -3039,6 +3047,7 @@ mod tests {
         assert!(options.show_details_on_hover);
         // Crook's own, and off: a fresh install opens looking like Warp.
         assert!(!options.show_tab_numbers);
+        assert!(!options.sort_by_activity);
         assert_eq!(StatusMarks::Dots, options.status_marks);
     }
 
@@ -3465,6 +3474,7 @@ mod tests {
                 "show_diff_stats",
                 "show_pr_link",
                 "show_tab_numbers",
+                "sort_by_activity",
                 "status_marks",
                 "view_mode",
             ],
@@ -3529,6 +3539,9 @@ mod tests {
                 "show_tab_numbers",
                 // Crook's own: whether the column of tabs is drawn at all.
                 "show_tabs_panel",
+                // Crook's own: the list in order of news, which in Warp is
+                // always the order it was arranged in.
+                "sort_by_activity",
                 // Crook's own: what the mark at the head of a row is drawn
                 // as, which in Warp is not a choice.
                 "status_marks",

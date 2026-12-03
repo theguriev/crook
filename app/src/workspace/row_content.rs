@@ -987,6 +987,76 @@ pub(super) fn metadata_line(
         .finish()
 }
 
+/// When something last happened in a row, the way a chat list says it: the
+/// time of day for today, the day of the week for the six days before, and
+/// the date for anything older.
+///
+/// A time and not "2 minutes ago", so that a row is right for as long as it
+/// stands: the window keeps no timer to redraw a list of ages by, and an
+/// age nobody redrew is wrong within the minute. This goes stale once, at
+/// midnight, when today's times become a weekday at the next frame.
+pub(super) fn activity_label(at: std::time::SystemTime, now: std::time::SystemTime) -> String {
+    let local = |time| chrono::DateTime::<chrono::Local>::from(time);
+    activity_label_in(local(at), local(now))
+}
+
+/// [`activity_label`] in whichever zone both instants are given in.
+fn activity_label_in<Zone: chrono::TimeZone>(
+    at: chrono::DateTime<Zone>,
+    now: chrono::DateTime<Zone>,
+) -> String
+where
+    Zone::Offset: std::fmt::Display,
+{
+    let days = (now.date_naive() - at.date_naive()).num_days();
+    let format = match days {
+        // Today, and a clock set back since: a time is all there is to say.
+        ..=0 => "%H:%M",
+        1..=6 => "%a",
+        _ => "%b %-d",
+    };
+    at.format(format).to_string()
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::activity_label_in;
+    use chrono::{TimeZone as _, Utc};
+
+    fn at(day: u32, hour: u32, minute: u32) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+            .single()
+            .expect("a real instant")
+    }
+
+    #[test]
+    fn today_is_a_time_of_day() {
+        assert_eq!("09:05", activity_label_in(at(3, 9, 5), at(3, 23, 59)));
+    }
+
+    #[test]
+    fn late_last_night_is_a_weekday_and_not_a_time() {
+        // Twenty minutes ago by the clock, and yesterday by the calendar:
+        // "23:50" beside rows that say "00:10" would read as later today.
+        assert_eq!("Wed", activity_label_in(at(2, 23, 50), at(3, 0, 10)));
+    }
+
+    #[test]
+    fn the_same_weekday_a_week_ago_is_a_date() {
+        // "Thu" on a Thursday would be read as today.
+        assert_eq!("Fri", activity_label_in(at(4, 12, 0), at(10, 12, 0)));
+        assert_eq!(
+            "Nov 26",
+            activity_label_in(at(3, 12, 0) - chrono::Days::new(7), at(3, 12, 0))
+        );
+    }
+
+    #[test]
+    fn a_clock_set_back_still_says_a_time() {
+        assert_eq!("12:00", activity_label_in(at(4, 12, 0), at(3, 12, 0)));
+    }
+}
+
 #[cfg(test)]
 mod naming_tests {
     use super::*;

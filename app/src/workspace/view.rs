@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How often the themes folder is re-read while the Themes panel is open.
 ///
@@ -36,6 +36,15 @@ pub(super) const SETTINGS_POLL: Duration = THEMES_POLL;
 /// How long a settings save that found another Crook holding the lock waits
 /// before it tries again. See [`crate::settings::LockBusy`].
 pub(super) const SETTINGS_SAVE_RETRY: Duration = Duration::from_millis(500);
+
+/// How long a list sorted by activity waits, once the pointer has left a row
+/// or a sort came due under a row being carried, before it looks again and
+/// sorts.
+///
+/// Longer than a pointer takes to cross the gap between two rows, which
+/// reports a leave too, and short enough that a tab with news is on top by
+/// the time an eye that left the list comes back to it.
+const SORT_SETTLE: Duration = Duration::from_millis(300);
 
 use crook_plugin_api::Event;
 use crook_terminal::{BlockId, Rows, Snapshot};
@@ -254,6 +263,8 @@ pub(super) struct MenuState {
     pub(super) details_on_hover: MouseStateHandle,
     /// "Show tab numbers".
     pub(super) tab_numbers: MouseStateHandle,
+    /// "Sort by recent activity".
+    pub(super) sort_by_activity: MouseStateHandle,
     /// The row that opens the settings page.
     pub(super) settings: MouseStateHandle,
     /// How far the rows are scrolled, in a window too short for them all.
@@ -288,6 +299,7 @@ impl MenuState {
             &self.diff_stats,
             &self.details_on_hover,
             &self.tab_numbers,
+            &self.sort_by_activity,
             &self.settings,
         ] {
             state.lock().reset_interaction_state();
@@ -1276,6 +1288,17 @@ pub struct Workspace {
     panel_search: SearchState,
     /// The row the pointer is on, if the detail card is armed.
     hovered_row: Option<PaneId>,
+    /// The row the pointer is on, whatever the card's option says: what
+    /// keeps a list sorted by activity from moving under a hand. See
+    /// [`Self::keep_sorted`].
+    pointer_row: Option<PaneId>,
+    /// Whether the list is owed a sort it was not given, because the pointer
+    /// was on it or a row was being carried.
+    sort_waits: bool,
+    /// Whether the focused pane's row is to be brought into view once the
+    /// frame that moves it has been drawn: a sort moved the rows, and where
+    /// they are now is something only that frame knows.
+    reveal_row: bool,
     /// The home directory, resolved once.
     ///
     /// Every row abbreviates its working directory against it, and
@@ -1579,6 +1602,9 @@ impl Workspace {
             panel_rows: RowGeometry::new(),
             panel_search: SearchState::default(),
             hovered_row: None,
+            pointer_row: None,
+            sort_waits: false,
+            reveal_row: false,
             home: std::env::home_dir(),
             new_tab: MouseStateHandle::default(),
             panel_ground: MouseStateHandle::default(),
@@ -3851,6 +3877,11 @@ impl Workspace {
         if news {
             ctx.notify();
         }
+        // A sort moved the rows in this frame, and the list was scrolled
+        // for where they were: see `Self::reveal_row`.
+        if std::mem::take(&mut self.reveal_row) && self.scroll_row_into_view() {
+            ctx.notify();
+        }
         // The keyboard on a section that turned out to have nothing it can
         // stand on — the palette's row was a fact, not a control; a card that
         // became another card left the list with no rows — goes back to the
@@ -3947,6 +3978,10 @@ impl Workspace {
                 _ => None,
             };
             session.asking = asking;
+            // A question is news the moment it is asked.
+            if begun {
+                session.touch(SystemTime::now());
+            }
             // The look a question asked for is owed for as long as the
             // question is, and for as long as its dialog may still be up:
             // after a hook gone, a time run out or answering turned off, it
@@ -3974,6 +4009,7 @@ impl Workspace {
             }
             if begun {
                 self.tell_the_desktop(pane, was, ctx);
+                self.keep_sorted(ctx);
             }
             ctx.notify();
         }
@@ -6019,6 +6055,109 @@ impl Workspace {
             .clone()
     }
 
+    /// Puts the list the way "Sort by recent activity" now says: sorted, or
+    /// back in the order it was arranged in before it was.
+    fn follow_the_sort_option(&mut self, ctx: &mut ViewContext<Self>) {
+        self.sort_waits = false;
+        let effect = if self.options.sort_by_activity {
+            self.tabs.sort_by_activity()
+        } else {
+            self.tabs.restore_arrangement()
+        };
+        // Saved either way: whether an arrangement is being kept is in the
+        // file too, and it changed even where no tab moved.
+        self.reveal_row = true;
+        self.save_session(ctx);
+        if effect == TabEffect::Changed {
+            ctx.notify();
+        }
+    }
+
+    /// Records that something happened in `pane` a person would call news,
+    /// and puts its tab where that leaves it in a list sorted by activity.
+    /// See [`AgentSession::last_activity`] for what counts.
+    ///
+    /// Recorded whether or not the list is sorted, so that switching the
+    /// sort on orders the tabs by what has happened and not by what happens
+    /// next.
+    fn touch(&mut self, pane: PaneId, ctx: &mut ViewContext<Self>) {
+        let Some(open) = self.tabs.pane_mut(pane) else {
+            return;
+        };
+        open.session_mut().touch(SystemTime::now());
+        if self.options.sort_by_activity {
+            // The row's time changed, whether or not the row moved.
+            ctx.notify();
+        }
+        self.keep_sorted(ctx);
+    }
+
+    /// Sorts the list by activity again, when it is kept that way and
+    /// nobody's hand is on it.
+    ///
+    /// **Never under the pointer.** News arrives when it arrives, and a row
+    /// that moved the moment an agent somewhere finished would put another
+    /// tab under a press already on its way down — and its close button
+    /// under one aimed at a close button. So a sort that comes due while the
+    /// pointer is on a row waits for it to leave, and one that comes due
+    /// while a row is being carried waits for the drop: a drag in a sorted
+    /// list still says which group a tab is in and which pinned tab is
+    /// first, and the sort decides the rest once the hand lets go.
+    ///
+    /// The session is saved when a tab moved, since the file keeps the order
+    /// — and with it each pane's time, which is otherwise written only when
+    /// something else saves.
+    fn keep_sorted(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.options.sort_by_activity {
+            return;
+        }
+        if self.panel_drag.carrying().is_some() {
+            // The drop is the list's own business and says nothing here, so
+            // this asks again rather than waiting to be told.
+            if !std::mem::replace(&mut self.sort_waits, true) {
+                Self::wake_at(Instant::now() + SORT_SETTLE, ctx, |workspace, ctx| {
+                    workspace.sort_waits = false;
+                    workspace.keep_sorted(ctx);
+                });
+            }
+            return;
+        }
+        if self.pointer_is_on_the_list() {
+            self.sort_waits = true;
+            return;
+        }
+        self.sort_waits = false;
+        // Asked before the rows move: a row somebody scrolled away from is
+        // not one to scroll back to because another tab had news.
+        let in_view = self.focused_row_is_in_view();
+        if self.tabs.sort_by_activity() == TabEffect::Changed {
+            self.reveal_row = in_view;
+            self.save_session(ctx);
+            ctx.notify();
+        }
+    }
+
+    /// Whether the focused pane's row was inside the list when the last
+    /// frame drew it. A row no frame has drawn is not.
+    fn focused_row_is_in_view(&self) -> bool {
+        let Some(row) = self
+            .tabs
+            .focused_pane_id()
+            .and_then(|pane| self.panel_rows.get(pane))
+        else {
+            return false;
+        };
+        let scroll = self.panel_scroll.lock();
+        tabs_panel::geometry::scroll_for(row, scroll.offset(), scroll.viewport()).is_none()
+    }
+
+    /// Whether the pointer is on one of the list's rows, as far as the rows
+    /// have said. A row that closed under it never said the pointer left.
+    fn pointer_is_on_the_list(&self) -> bool {
+        self.pointer_row
+            .is_some_and(|pane| self.tabs.pane(pane).is_some())
+    }
+
     /// Brings the focused pane's row into view in the tabs panel.
     ///
     /// The gap that used to be written down in `tabs_panel`'s module docs:
@@ -6032,8 +6171,11 @@ impl Workspace {
     /// rows do not move when the selection does, so a frame that has not been
     /// drawn yet would report the same offsets. A row that was never drawn —
     /// the first selection of a session, before any frame — scrolls nowhere,
-    /// and the next selection finds it.
-    fn scroll_row_into_view(&self) {
+    /// and the next selection finds it. A sort does move the rows, which is
+    /// why one asks for this again after its frame: see [`Self::reveal_row`].
+    ///
+    /// Answers whether the list was scrolled.
+    fn scroll_row_into_view(&self) -> bool {
         // Never under a hand that is carrying a row. Every step of a drag is a
         // strip action, so this would run on every one of them — and the row
         // it scrolls to is the row being carried, whose slot is wherever the
@@ -6041,13 +6183,13 @@ impl Workspace {
         // whatever rate the mouse reports, which is a list that scrolls to its
         // own end because somebody dragged a tab a little too far.
         if self.panel_drag.carrying().is_some() {
-            return;
+            return false;
         }
         let Some(pane) = self.tabs.focused_pane_id() else {
-            return;
+            return false;
         };
         let Some(row) = self.panel_rows.get(pane) else {
-            return;
+            return false;
         };
 
         let mut scroll = self.panel_scroll.lock();
@@ -6055,7 +6197,9 @@ impl Workspace {
             tabs_panel::geometry::scroll_for(row, scroll.offset(), scroll.viewport())
         {
             scroll.scroll_to(offset);
+            return true;
         }
+        false
     }
 
     /// Whether the sidebar is showing the settings.
@@ -6279,6 +6423,7 @@ impl Workspace {
     /// Drops what the section being left was holding.
     fn forget_section_state(&mut self) {
         self.hovered_row = None;
+        self.pointer_row = None;
         self.page.forget_hover_state();
         for interaction in self.interactions.values() {
             interaction.chip.lock().reset_interaction_state();
@@ -9232,9 +9377,16 @@ impl Workspace {
             granularity: options.granularity != self.options.granularity,
         });
 
+        let sort_changed = options.sort_by_activity != self.options.sort_by_activity;
         self.options = options;
         let persisted = self.persisted();
         self.settings.set_tab_options(persisted);
+        // At once, pointer on the list or not: the switch was just pressed,
+        // and a list that waited to answer it would look like a switch that
+        // did nothing.
+        if sort_changed {
+            self.follow_the_sort_option(ctx);
+        }
 
         // Turning the card off takes down the one that is up, the way Warp's
         // settings-changed handler clears its sidecar rather than waiting for
@@ -10833,11 +10985,19 @@ impl Workspace {
             // already asked for, and says less: Claude Code's
             // `iterm2_with_bell` channel sends exactly that pair, and a bell
             // that took the notification's place would take its words too.
+            // The first ring nobody has seen is the news. A program that
+            // rings in a loop behind the window is not saying more each
+            // time, and every later ring would otherwise be a change to the
+            // session and a rebuild of the window for it.
+            if session.attention.is_none() {
+                session.touch(SystemTime::now());
+            }
             if !matches!(session.attention, Some(Attention::Notification(_))) {
                 session.attention = Some(Attention::Bell);
             }
         });
         self.tell_the_desktop(pane, was, ctx);
+        self.keep_sorted(ctx);
         reported
     }
 
@@ -10909,8 +11069,10 @@ impl Workspace {
         let was = self.shown_status(pane);
         let reported = self.update_session(pane, ctx, |session| {
             session.attention = Some(Attention::Notification(message));
+            session.touch(SystemTime::now());
         });
         self.tell_the_desktop(pane, was, ctx);
+        self.keep_sorted(ctx);
         reported
     }
 
@@ -10975,6 +11137,13 @@ impl Workspace {
                 session.derived_title = Some(title);
             }
             let changed = session.status != status || between(session.source);
+            // A turn started, stopped, failed or asked, looked at or not:
+            // the starting is the person's own word in the conversation,
+            // and counts as the agent's does. Not the title's guesses
+            // between two hooks, which are no report of either.
+            if changed && !between(source) {
+                session.touch(SystemTime::now());
+            }
             session.status = status;
             session.source = source;
             session.message =
@@ -10993,6 +11162,7 @@ impl Workspace {
         self.mirror_asks(ctx);
         if !between(source) {
             self.tell_the_desktop(pane, was, ctx);
+            self.keep_sorted(ctx);
         }
         self.tell_watches_the_status(pane, said);
         if status == AgentStatus::Running {
@@ -11668,6 +11838,8 @@ impl Workspace {
                 // it was sent, or the person did something else first.
                 if starts {
                     self.resume_offers.remove(pane);
+                    // A command somebody ran is their word in this tab.
+                    self.touch(*pane, ctx);
                 } else {
                     self.take_back_a_running_title(*pane, ctx);
                 }
@@ -11717,6 +11889,10 @@ impl Workspace {
                 // since what they are told is that the shell said so.
                 if *ran {
                     self.spend_restored_agent(*pane, ctx);
+                    // And its end is the tab's answer. Here rather than
+                    // with the `Running` update, which is read off the pane
+                    // at rest and never sees an `ls` begin or end.
+                    self.touch(*pane, ctx);
                 }
                 // Before the plugins hear it, as the emulator settles a hook's
                 // report before it hands the end over: the row is idle by the
@@ -12481,6 +12657,22 @@ impl Workspace {
             self.closing = None;
             self.sync_input_keys();
         }
+        // A pane this action opened is news in its tab, as a chat somebody
+        // just started is the one on top: told from the rest by having no
+        // interaction state yet, which the line below gives it. One instant
+        // for all of them, so a group reopened whole keeps its order.
+        let opened_at = SystemTime::now();
+        let opened: Vec<PaneId> = self
+            .tabs
+            .panes()
+            .map(|(_, pane)| pane.id())
+            .filter(|pane| !self.interactions.contains_key(pane))
+            .collect();
+        for pane in opened {
+            if let Some(pane) = self.tabs.pane_mut(pane) {
+                pane.session_mut().touch(opened_at);
+            }
+        }
         self.sync_interactions();
         self.sync_git(ctx);
         self.sync_terminals(ctx);
@@ -12505,6 +12697,9 @@ impl Workspace {
         // whenever the window is in front and nothing when it is not.
         self.report_focus(before.filter(|_| self.window_focused), ctx);
         self.attend(before, ctx);
+        // A tab opened, pinned, grouped or dropped somewhere is put where the
+        // sort has it, when the list is sorted.
+        self.keep_sorted(ctx);
         self.scroll_row_into_view();
         // After the strip has moved, which is every way a pane closes: the
         // last one working in a checkout this window locked may just have.
@@ -14048,6 +14243,7 @@ impl Workspace {
                 // would keep a card on screen behind the menu.
                 if self.menu.open {
                     self.hovered_row = None;
+                    self.pointer_row = None;
                 }
                 // The menu is modal: while it is up the field takes nothing.
                 self.sync_input_keys();
@@ -14067,6 +14263,9 @@ impl Workspace {
             }
             OptionsAction::ToggleShowTabNumbers => {
                 options.show_tab_numbers = !options.show_tab_numbers;
+            }
+            OptionsAction::ToggleSortByActivity => {
+                options.sort_by_activity = !options.sort_by_activity;
             }
             OptionsAction::SetStatusMarks(marks) => options.status_marks = marks,
         }
@@ -14697,6 +14896,24 @@ impl Workspace {
 
     /// Arms or disarms the detail card.
     fn hover_row(&mut self, pane: PaneId, entered: bool, ctx: &mut ViewContext<Self>) {
+        // Before the card's option is asked, since this is not the card's:
+        // the list holds still under the pointer whether or not a card
+        // opens there.
+        if entered {
+            self.pointer_row = Some(pane);
+        } else if self.pointer_row == Some(pane) {
+            self.pointer_row = None;
+            // Not at once. A leave is also what a pointer on its way from
+            // one row to the next reports, across the gap between them, and
+            // a list that sorted itself in that gap would move the row the
+            // hand was going to.
+            if self.sort_waits {
+                Self::wake_at(Instant::now() + SORT_SETTLE, ctx, |workspace, ctx| {
+                    workspace.keep_sorted(ctx);
+                });
+            }
+        }
+
         // Read live at hover time rather than at render time, which is where
         // Warp reads it: switching the option on puts a card under the pointer
         // on the next movement rather than needing a fresh entry.
@@ -15089,7 +15306,11 @@ impl Workspace {
             if self.overridden.granularity {
                 options.granularity = self.options.granularity;
             }
+            let sort_changed = options.sort_by_activity != self.options.sort_by_activity;
             self.options = options;
+            if sort_changed {
+                self.follow_the_sort_option(ctx);
+            }
             if !options.show_details_on_hover {
                 self.hovered_row = None;
             }
@@ -15338,6 +15559,14 @@ impl Workspace {
     /// any other mutation. Nothing here has to know what that state is.
     pub fn restore(&mut self, strip: TabStrip, ctx: &mut ViewContext<Self>) {
         self.tabs = strip;
+        // The file's order is the order of whichever way the list was kept
+        // when it was written, and the option may have changed since, in
+        // another window or by hand.
+        if self.options.sort_by_activity {
+            self.tabs.sort_by_activity();
+        } else {
+            self.tabs.restore_arrangement();
+        }
         self.sync_interactions();
         self.offer_resumes(ctx);
         self.sync_git(ctx);

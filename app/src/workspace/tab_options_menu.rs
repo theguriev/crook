@@ -257,6 +257,14 @@ pub(super) fn render(workspace: &Workspace) -> Box<dyn Element> {
         None,
         ui,
     ));
+    column.add_child(check_row(
+        "Sort by recent activity",
+        options.sort_by_activity,
+        menu.sort_by_activity.clone(),
+        OptionsAction::ToggleSortByActivity,
+        None,
+        ui,
+    ));
 
     // Warp opens its settings from the application menu bar and from
     // `cmd-,`; this popup has no such row. Crook has no menu bar at all, so
