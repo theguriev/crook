@@ -446,6 +446,9 @@ impl Plugin for Tabs {
                 let Some((_, pane)) = workspace.menu_target() else {
                     return;
                 };
+                // One entry with three names — see `waiting_entry_label` —
+                // and one rule: whatever the row was asking for is taken
+                // back, and a row that asked for nothing is marked.
                 let asked = workspace
                     .tabs()
                     .pane(pane)
@@ -1181,21 +1184,12 @@ fn mark_entry(host: &mut Host, order: i32) {
         order,
         move |workspace, _| {
             let key = "crook/tabs/mark-waiting";
-            let asked = workspace
+            let label = workspace
                 .menu_target()
                 .and_then(|(_, pane)| workspace.tabs().pane(pane))
-                .map(|pane| pane.session().asks_for_a_look());
-            Some(match (asked, id) {
-                (Some(asked), Some(id)) => entry(
-                    workspace,
-                    key,
-                    if asked {
-                        "Clear waiting"
-                    } else {
-                        "Mark as waiting"
-                    },
-                    WorkspaceAction::Run(id),
-                ),
+                .map(|pane| waiting_entry_label(pane.session()));
+            Some(match (label, id) {
+                (Some(label), Some(id)) => entry(workspace, key, label, WorkspaceAction::Run(id)),
                 _ => inert_entry(workspace, key, "Mark as waiting"),
             })
         },
@@ -1481,6 +1475,25 @@ pub fn next_waiting(workspace: &Workspace) -> Option<PaneId> {
         .or_else(|| in_order().next())
 }
 
+/// What the row menu's waiting entry is called for `session`: the one entry
+/// that takes back whatever the row is asking for, or marks a row that asks
+/// for nothing.
+///
+/// Three names because the row says three things. A row with news on it is
+/// unread, and "Clear waiting" on a row that is not amber names a state the
+/// person cannot see. What the agent itself is asking is none of the three:
+/// the menu does not answer it, so a row only the agent holds amber is
+/// offered a mark like any other.
+pub fn waiting_entry_label(session: &crate::tab::AgentSession) -> &'static str {
+    if session.marked {
+        "Clear waiting"
+    } else if session.attention.is_some() {
+        "Mark as read"
+    } else {
+        "Mark as waiting"
+    }
+}
+
 /// Whether a question an agent's hook asked is held in `pane`: the panes the
 /// header's "to answer" speaks for.
 fn holds_a_question(workspace: &Workspace, pane: PaneId) -> bool {
@@ -1507,19 +1520,35 @@ pub fn waiting_count(workspace: &Workspace) -> usize {
 /// question held in them, which is the number on the chip's "waiting".
 ///
 /// The same panes as [`waiting_count`], less the ones [`to_answer_count`]
-/// already speaks for. A question held in a pane makes it waiting as well,
-/// so counted whole the two halves named the same agents twice — three
-/// questions in three tabs read "3 to answer" and "3 waiting", which looks
-/// like six things to do and is three. What is left is what the questions do
-/// not cover: a bell, a pane marked as waiting, an agent that stopped to
-/// ask in its own words.
+/// already speaks for and the ones [`unread_count`] does. A question held in
+/// a pane makes it waiting as well, so counted whole the two halves named
+/// the same agents twice — three questions in three tabs read "3 to answer"
+/// and "3 waiting", which looks like six things to do and is three. What is
+/// left is what the questions do not cover: a pane marked as waiting, an
+/// agent that stopped to ask in its own words.
 pub fn waiting_beyond_questions(workspace: &Workspace) -> usize {
     let looking = workspace.looking_at();
     workspace
         .tabs()
         .panes()
         .filter(|(_, pane)| {
-            pane.session().is_waiting(looking == Some(pane.id()))
+            pane.session().is_asking(looking == Some(pane.id()))
+                && !holds_a_question(workspace, pane.id())
+        })
+        .count()
+}
+
+/// How many panes have something in them nobody has seen and are asking for
+/// nothing, which is the number on the chip's "unread": an agent that
+/// finished or failed, a bell, a notification. See
+/// [`AgentSession::is_unread`](crate::tab::AgentSession::is_unread).
+pub fn unread_count(workspace: &Workspace) -> usize {
+    let looking = workspace.looking_at();
+    workspace
+        .tabs()
+        .panes()
+        .filter(|(_, pane)| {
+            pane.session().is_unread(looking == Some(pane.id()))
                 && !holds_a_question(workspace, pane.id())
         })
         .count()
@@ -1530,16 +1559,20 @@ pub fn waiting_beyond_questions(workspace: &Workspace) -> usize {
 /// herdr rolls an agent's state up to the tab and the workspace for the same
 /// reason this exists: a collapsed group has taken its members off the
 /// panel, and the amber wash on a row nobody can see is a request nobody
-/// sees. The two fields are the two things a row shows separately — the wash
-/// is [`AgentSession::is_waiting`](crate::tab::AgentSession::is_waiting) for
-/// any member, and the mark is the worst status among them — so the heading
-/// can say exactly what the worst of its rows would have said.
+/// sees. The fields are the things a row shows separately — the wash is
+/// [`AgentSession::is_asking`](crate::tab::AgentSession::is_asking) for any
+/// member, the mark is the worst status among them, and the badge is how
+/// many of them have something unread — so the heading can say exactly what
+/// its rows would have said.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GroupRollup {
     /// The worst status among the members, by [`severity`].
     pub status: AgentStatus,
-    /// Whether any member is waiting on the person who is not looking at it.
+    /// Whether any member is asking the person who is not looking at it.
     pub waiting: bool,
+    /// How many members have something unread and ask for nothing: see
+    /// [`AgentSession::is_unread`](crate::tab::AgentSession::is_unread).
+    pub unread: usize,
 }
 
 /// The order a heading tells the states in: the one that needs a person
@@ -1557,10 +1590,9 @@ fn severity(status: AgentStatus) -> u8 {
 
 /// The worst of a group's members, or `None` for a group with no panes.
 ///
-/// A waiting pane counts as needing input whatever its own dot says: a
-/// running agent that rang keeps its play mark on its own row because the
-/// row is amber too, but a heading summarising it is answering "does anyone
-/// in here need me", and the honest one-word answer is yes.
+/// An asking pane counts as needing input, which is what its own dot says.
+/// A pane with only news in it keeps its own status: a finished agent is
+/// idle, and the heading counts it in [`GroupRollup::unread`] instead.
 pub fn group_rollup(workspace: &Workspace, group: GroupId) -> Option<GroupRollup> {
     let looking = workspace.looking_at();
     workspace
@@ -1568,7 +1600,8 @@ pub fn group_rollup(workspace: &Workspace, group: GroupId) -> Option<GroupRollup
         .members(group)
         .flat_map(|tab| tab.panes().iter())
         .map(|pane| {
-            let waiting = pane.session().is_waiting(looking == Some(pane.id()));
+            let active = looking == Some(pane.id());
+            let waiting = pane.session().is_asking(active);
             GroupRollup {
                 status: if waiting {
                     AgentStatus::NeedsInput
@@ -1576,6 +1609,7 @@ pub fn group_rollup(workspace: &Workspace, group: GroupId) -> Option<GroupRollup
                     pane.status()
                 },
                 waiting,
+                unread: usize::from(pane.session().is_unread(active)),
             }
         })
         .reduce(|worst, next| GroupRollup {
@@ -1585,6 +1619,7 @@ pub fn group_rollup(workspace: &Workspace, group: GroupId) -> Option<GroupRollup
                 worst.status
             },
             waiting: worst.waiting || next.waiting,
+            unread: worst.unread + next.unread,
         })
 }
 
@@ -1624,11 +1659,11 @@ pub fn to_answer_count(workspace: &Workspace) -> usize {
 fn waiting_chip(workspace: &Workspace, go: [ActionId; 2]) -> Box<dyn Element> {
     let waiting = waiting_beyond_questions(workspace);
     let asked = to_answer_count(workspace);
-    let (live, [asked_hover, waiting_hover]) =
-        workspace
-            .header_chip()
-            .lay_out(asked, waiting, std::time::Instant::now());
-    if waiting == 0 && asked == 0 {
+    let unread = unread_count(workspace);
+    let (live, [asked_hover, waiting_hover, unread_hover]) = workspace
+        .header_chip()
+        .lay_out([asked, waiting, unread], std::time::Instant::now());
+    if waiting == 0 && asked == 0 && unread == 0 {
         return Empty::new().finish();
     }
     let ui = workspace.fonts().ui;
@@ -1641,6 +1676,7 @@ fn waiting_chip(workspace: &Workspace, go: [ActionId; 2]) -> Box<dyn Element> {
         chip.add_child(pill(
             asked_hover,
             Lucide::CircleQuestionMark,
+            theme().usage_high,
             format!("{asked} to answer"),
             live.then_some(vec![WorkspaceAction::Run(answers)]),
             ui,
@@ -1652,7 +1688,22 @@ fn waiting_chip(workspace: &Workspace, go: [ActionId; 2]) -> Box<dyn Element> {
         chip.add_child(pill(
             waiting_hover,
             Lucide::Bell,
+            theme().usage_high,
             format!("{waiting} waiting"),
+            live.then_some(vec![WorkspaceAction::Run(next), AskAction::HoldKeys.into()]),
+            ui,
+        ));
+    }
+    if unread > 0 {
+        // Last and quiet: news that asks for nothing, in the colour of the
+        // badge its rows wear and not the amber of the two before it. The
+        // same press as "waiting": the next pane to look at, in the panel's
+        // order — see `next_waiting`.
+        chip.add_child(pill(
+            unread_hover,
+            Lucide::Circle,
+            theme().accent,
+            format!("{unread} unread"),
             live.then_some(vec![WorkspaceAction::Run(next), AskAction::HoldKeys.into()]),
             ui,
         ));
@@ -1666,6 +1717,7 @@ fn waiting_chip(workspace: &Workspace, go: [ActionId; 2]) -> Box<dyn Element> {
 fn pill(
     hover: MouseStateHandle,
     mark: Lucide,
+    mark_color: Color,
     label: String,
     go: Option<Vec<WorkspaceAction>>,
     ui: FamilyId,
@@ -1683,7 +1735,7 @@ fn pill(
             .with_spacing(WAITING_GAP);
         row.add_child(
             Icon::new(mark, WAITING_ICON)
-                .with_color(theme().usage_high)
+                .with_color(mark_color)
                 .finish(),
         );
         row.add_child(

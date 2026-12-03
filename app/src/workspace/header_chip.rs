@@ -32,9 +32,10 @@ use super::closing::SETTLE;
 /// The header chip's state between frames. See the module.
 #[derive(Default)]
 pub(crate) struct HeaderChip {
-    /// The counts it was last laid out with: questions to answer, then panes
-    /// waiting. Both naught is no chip at all.
-    counts: Cell<(usize, usize)>,
+    /// The counts it was last laid out with: questions to answer, panes
+    /// waiting, then panes with something unread. All naught is no chip at
+    /// all.
+    counts: Cell<[usize; 3]>,
     /// When a press may first reach its halves: [`SETTLE`] after the counts
     /// last changed. None before they ever have.
     live_at: Cell<Option<Instant>>,
@@ -43,21 +44,20 @@ pub(crate) struct HeaderChip {
     /// The moment the one wait that draws them live again is wanted for,
     /// until the frame after has started it.
     wake: Cell<Option<Instant>>,
-    /// The halves' mouse state, "to answer" first.
-    handles: RefCell<[MouseStateHandle; 2]>,
+    /// The parts' mouse state, in the order of the counts.
+    handles: RefCell<[MouseStateHandle; 3]>,
 }
 
 impl HeaderChip {
-    /// Lays the chip out at `now` for `to_answer` questions and `waiting`
-    /// panes, and says whether its halves may be pressed, with the mouse
-    /// state to draw them with, "to answer" first.
+    /// Lays the chip out at `now` for `counts` — questions to answer, panes
+    /// waiting, panes with something unread — and says whether its parts may
+    /// be pressed, with the mouse state to draw them with, in that order.
     pub(crate) fn lay_out(
         &self,
-        to_answer: usize,
-        waiting: usize,
+        counts: [usize; 3],
         now: Instant,
-    ) -> (bool, [MouseStateHandle; 2]) {
-        if self.counts.replace((to_answer, waiting)) != (to_answer, waiting) {
+    ) -> (bool, [MouseStateHandle; 3]) {
+        if self.counts.replace(counts) != counts {
             let at = now + SETTLE;
             self.live_at.set(Some(at));
             self.wake.set(Some(at));

@@ -207,7 +207,7 @@ fn about(session: &AgentSession, now: Instant) -> Vec<String> {
                 asking.agent
             ),
             None => format!(
-                "The dot says {}, because the row asks for a look.",
+                "The dot says {}, because you marked the row as waiting.",
                 shown.label()
             ),
         });

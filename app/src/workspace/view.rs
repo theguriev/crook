@@ -10979,7 +10979,7 @@ impl Workspace {
             // that means a pane has gone.
             return true;
         }
-        let was = self.shown_status(pane);
+        let was = self.notified_status(pane);
         let reported = self.update_session(pane, ctx, |session| {
             // A bell after a notification asks for the look the notification
             // already asked for, and says less: Claude Code's
@@ -11066,7 +11066,7 @@ impl Workspace {
         if self.looking_at() == Some(pane) || self.agent_failed(pane) {
             return true;
         }
-        let was = self.shown_status(pane);
+        let was = self.notified_status(pane);
         let reported = self.update_session(pane, ctx, |session| {
             session.attention = Some(Attention::Notification(message));
             session.touch(SystemTime::now());
@@ -11453,9 +11453,12 @@ impl Workspace {
         );
     }
 
-    /// What a pane's row shows for its status, while the pane is open.
-    fn shown_status(&self, pane: PaneId) -> Option<AgentStatus> {
-        self.tabs.pane(pane).map(Pane::status)
+    /// What the desktop's notices take a pane's status to be, while the pane
+    /// is open: see [`AgentSession::notified_status`].
+    fn notified_status(&self, pane: PaneId) -> Option<AgentStatus> {
+        self.tabs
+            .pane(pane)
+            .map(|pane| pane.session().notified_status())
     }
 
     /// What a report to a pane is a change from, for the desktop's notice:
@@ -11483,7 +11486,7 @@ impl Workspace {
         {
             return Some(AgentStatus::Running);
         }
-        Some(open.status())
+        Some(session.notified_status())
     }
 
     /// Whether a report of `status` from `source` leaves the failure a pane's
@@ -11537,7 +11540,7 @@ impl Workspace {
         let Some(open) = self.tabs.pane(pane) else {
             return;
         };
-        let now = open.status();
+        let now = open.session().notified_status();
         if was.is_none_or(|was| was == now) {
             return;
         }
