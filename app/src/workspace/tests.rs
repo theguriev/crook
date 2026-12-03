@@ -7573,9 +7573,9 @@ fn a_tabs_menu_offers_to_mark_a_row_as_waiting_and_then_to_clear_it() {
 
 #[test]
 fn clearing_waiting_takes_back_what_a_bell_asked_and_not_what_the_agent_said() {
-    // One entry for the person's mark and the bell's ring, because they are
-    // one colour on the row. The agent's own question is neither, and the
-    // menu does not answer it on the agent's behalf.
+    // One entry for the person's mark and the bell's ring, under the name of
+    // whichever the row is wearing. The agent's own question is neither, and
+    // the menu does not answer it on the agent's behalf.
     let mut harness = Harness::new(2);
     let tabs = harness.tab_ids();
     let row = harness.panes_of(tabs[0])[0];
@@ -7587,7 +7587,7 @@ fn clearing_waiting_takes_back_what_a_bell_asked_and_not_what_the_agent_said() {
     });
 
     harness.open_tab_menu_on(tabs[0], row);
-    assert!(tab_menu_offers(&harness.frame(), "Clear waiting"));
+    assert!(tab_menu_offers(&harness.frame(), "Mark as read"));
     harness.run_command("crook/tabs/mark-waiting");
 
     let (attention, marked, status) = harness.workspace.read(&harness.app, |workspace, _| {
@@ -13358,8 +13358,8 @@ fn in_the_root(harness: &mut Harness) {
 #[test]
 fn waiting_finds_only_the_rows_the_wash_paints() {
     // An operator with ten tabs typing `waiting` means the amber rows and
-    // nothing else, so the word is the wash's rule to the letter: a bell
-    // remembered or an agent asking, in a pane nobody is looking at. The pane
+    // nothing else, so the word is the wash's rule to the letter: a person's
+    // mark or an agent asking, in a pane nobody is looking at. The pane
     // on screen is asking too and is not found — it waits for nobody, and its
     // row is not amber. `needs-input` is the same rule under the dot's name.
     let mut harness = Harness::panel(4);
@@ -13367,7 +13367,7 @@ fn waiting_finds_only_the_rows_the_wash_paints() {
     let panes = harness.pane_ids();
     harness.update_session(panes[0], |session| {
         session.derived_title = Some("kettle".to_owned());
-        session.attention = Some(Attention::Bell);
+        session.marked = true;
     });
     harness.update_session(panes[1], |session| {
         session.derived_title = Some("cocoa".to_owned());
@@ -13379,7 +13379,7 @@ fn waiting_finds_only_the_rows_the_wash_paints() {
     });
     harness.update_session(panes[3], |session| {
         session.derived_title = Some("scone".to_owned());
-        session.attention = Some(Attention::Bell);
+        session.marked = true;
     });
 
     for word in ["waiting", "needs-input"] {
@@ -13583,8 +13583,8 @@ fn the_waiting_chord_from_the_settings_shows_the_pane_it_answers() {
     harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&update, ctx));
     harness.open_settings_page();
     assert!(
-        frame_text(&harness.frame()).contains("1 waiting"),
-        "nothing is waiting, so this shows nothing"
+        frame_text(&harness.frame()).contains("1 unread"),
+        "nothing is unread, so this shows nothing"
     );
 
     harness.run_command("crook/tabs/next-waiting");
@@ -14662,7 +14662,7 @@ fn washed_rows(scene: &Scene) -> usize {
 #[test]
 fn a_tab_row_is_washed_for_a_waiting_pane_it_does_not_name() {
     // A split tab in the background, and the pane that is not its focused one
-    // rings. One row a pane finds it; one row a tab named only the focused
+    // asks. One row a pane finds it; one row a tab named only the focused
     // pane, and the header's "1 waiting" had no amber row anywhere under it.
     let mut harness = Harness::panel(2);
     let tabs = harness.tab_ids();
@@ -14670,11 +14670,7 @@ fn a_tab_row_is_washed_for_a_waiting_pane_it_does_not_name() {
     let asking = harness.active_pane_ids()[0];
     harness.dispatch_action(TabAction::Split(Direction::Right));
     harness.dispatch_action(TabAction::Select(tabs[1]));
-    let update = crate::terminal_model::TerminalUpdate::Bell {
-        pane: asking,
-        while_running: false,
-    };
-    harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&update, ctx));
+    harness.update_session(asking, |session| session.status = AgentStatus::NeedsInput);
 
     let scene = harness.frame();
     assert!(
@@ -15182,7 +15178,7 @@ fn a_person_s_mark_rolls_up_to_the_folded_heading_too() {
     // amber on the row; folded away, it is the same amber on the heading.
     let (mut harness, group) = Harness::grouped_panel(2);
     let hidden = harness.panes_of(harness.members_of(group)[0])[0];
-    harness.update_session(hidden, |session| session.attention = Some(Attention::Bell));
+    harness.update_session(hidden, |session| session.marked = true);
     harness.dispatch_action(TabAction::ToggleGroup(group));
 
     let scene = harness.frame();
@@ -30044,6 +30040,17 @@ mod the_bell {
         })
     }
 
+    /// Whether something in the pane is waiting to be seen: what a bell
+    /// leaves behind, which the row shows as its unread badge.
+    fn rang(harness: &Harness, pane: PaneId) -> bool {
+        harness.workspace.read(&harness.app, |workspace, _| {
+            workspace
+                .tabs()
+                .pane(pane)
+                .is_some_and(|pane| pane.session().attention.is_some())
+        })
+    }
+
     /// The pane of the tab that is *not* active.
     fn background_of(harness: &Harness) -> PaneId {
         let active = harness.focused_pane_id().expect("the window has a pane");
@@ -30073,10 +30080,14 @@ mod the_bell {
             },
         );
 
+        assert!(
+            rang(&harness, ringing),
+            "a bell in a background pane is the one thing that says look here"
+        );
         assert_eq!(
             status_of(&harness, ringing),
-            Some(AgentStatus::NeedsInput),
-            "a bell in a background pane is the one thing that says look here"
+            Some(AgentStatus::Idle),
+            "a bell is news and not a question: the dot goes on saying idle"
         );
     }
 
@@ -30115,7 +30126,7 @@ mod the_bell {
             },
         );
 
-        assert_eq!(status_of(&harness, focused), Some(AgentStatus::NeedsInput));
+        assert!(rang(&harness, focused));
     }
 
     #[test]
@@ -30136,16 +30147,14 @@ mod the_bell {
         );
 
         harness.dispatch_action(TabAction::FocusPane(ringing));
-        assert_eq!(
-            status_of(&harness, ringing),
-            Some(AgentStatus::NeedsInput),
+        assert!(
+            rang(&harness, ringing),
             "the keyboard reached the pane and nobody saw it"
         );
 
         harness.workspace_update(|workspace, ctx| workspace.set_window_focused(true, ctx));
-        assert_eq!(
-            status_of(&harness, ringing),
-            Some(AgentStatus::Idle),
+        assert!(
+            !rang(&harness, ringing),
             "the window coming back is the look the bell asked for"
         );
     }
@@ -30162,13 +30171,12 @@ mod the_bell {
                 while_running: false,
             },
         );
-        assert_eq!(status_of(&harness, ringing), Some(AgentStatus::NeedsInput));
+        assert!(rang(&harness, ringing));
 
         harness.dispatch_action(TabAction::FocusPane(ringing));
 
-        assert_eq!(
-            status_of(&harness, ringing),
-            Some(AgentStatus::Idle),
+        assert!(
+            !rang(&harness, ringing),
             "the bell was answered by looking at the pane that rang"
         );
     }
@@ -31189,8 +31197,8 @@ mod the_agent {
         let text = explanation_of(&mut harness, tabs[0], away);
         assert!(text.contains("bell"), "{text}");
         assert!(
-            text.contains("The dot says needs input"),
-            "an idle row that rang is drawn amber, and the panel did not say why: {text}"
+            !text.contains("The dot says"),
+            "an idle row that rang is unread, and its dot still says idle: {text}"
         );
     }
 
@@ -31586,7 +31594,7 @@ mod the_agent {
             row_message_of(&harness, away)
         );
         let scene = harness.frame();
-        assert!(frame_text(&scene).contains("1 waiting"));
+        assert!(frame_text(&scene).contains("1 unread"));
         // Cut to the row's width, from its end.
         assert!(
             strip_text(&scene).contains("Claude needs your permis"),
@@ -31621,8 +31629,8 @@ mod the_agent {
     #[test]
     fn a_notifications_title_and_body_share_the_rows_line() {
         // OSC 777 and kitty's OSC 99 name what is asking, and the row has
-        // one line for both. An idle pane that asked is drawn as waiting,
-        // the way a bell's is.
+        // one line for both. An idle pane that was sent one is unread, the
+        // way a pane that rang is, and its dot goes on saying idle.
         let mut harness = Harness::new(2);
         let away = background_of(&harness);
 
@@ -31636,10 +31644,11 @@ mod the_agent {
             Some("Claude Code: Claude needs your permission to use Bash".to_owned()),
             row_message_of(&harness, away)
         );
-        let shown = harness.workspace.read(&harness.app, |workspace, _| {
-            workspace.tabs().pane(away).map(Pane::status)
+        let (shown, unread) = harness.workspace.read(&harness.app, |workspace, _| {
+            let pane = workspace.tabs().pane(away).expect("the pane is open");
+            (pane.status(), pane.session().is_unread(false))
         });
-        assert_eq!(Some(AgentStatus::NeedsInput), shown);
+        assert_eq!((AgentStatus::Idle, true), (shown, unread));
 
         notify(&mut harness, away, Some("build"), None);
         assert_eq!(Some("build".to_owned()), row_message_of(&harness, away));
@@ -35415,7 +35424,7 @@ fn the_palette_s_waiting_tabs_are_the_panel_s_amber_rows() {
     }
     harness.update_session(panes[0], |session| {
         session.derived_title = Some("kettle".to_owned());
-        session.attention = Some(Attention::Bell);
+        session.marked = true;
     });
     harness.update_session(panes[1], |session| {
         session.derived_title = Some("cocoa".to_owned());
@@ -35427,7 +35436,7 @@ fn the_palette_s_waiting_tabs_are_the_panel_s_amber_rows() {
     });
     harness.update_session(panes[3], |session| {
         session.derived_title = Some("scone".to_owned());
-        session.attention = Some(Attention::Bell);
+        session.marked = true;
     });
 
     harness.click_panel_search();
@@ -50465,12 +50474,9 @@ mod answering_card {
         assert!(text.contains("1 to answer"), "{text}");
         assert!(!text.contains("1 waiting"), "{text}");
 
-        // A bell elsewhere: the waiting half, beside it.
-        let bell = TerminalUpdate::Bell {
-            pane: away,
-            while_running: false,
-        };
-        harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&bell, ctx));
+        // An agent asking in its own words elsewhere: the waiting half,
+        // beside it.
+        harness.update_session(away, |session| session.status = AgentStatus::NeedsInput);
         let text = frame_text(&harness.frame());
         assert!(
             text.contains("1 waiting") && text.contains("1 to answer"),
@@ -50531,12 +50537,11 @@ mod answering_card {
             "the panes with a question are counted again as waiting: {text}"
         );
 
-        // A bell in a pane with no question: that, and only that, is waiting.
-        let bell = TerminalUpdate::Bell {
-            pane: panes[3],
-            while_running: false,
-        };
-        harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&bell, ctx));
+        // An agent asking in its own words, in a pane with no question held:
+        // that, and only that, is waiting.
+        harness.update_session(panes[3], |session| {
+            session.status = AgentStatus::NeedsInput;
+        });
         let text = frame_text(&harness.frame());
         assert!(
             text.contains("3 to answer") && text.contains("1 waiting"),
@@ -50869,12 +50874,9 @@ mod answering_card {
         settle_chip(&mut harness);
         let aimed = aim_at(&mut harness, "1 to answer");
 
-        // A bell in another tab, just as the press is on its way.
-        let bell = TerminalUpdate::Bell {
-            pane: away,
-            while_running: false,
-        };
-        harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&bell, ctx));
+        // An agent in another tab stops to ask, just as the press is on its
+        // way.
+        harness.update_session(away, |session| session.status = AgentStatus::NeedsInput);
         let waiting = aim_at(&mut harness, "1 waiting");
 
         // Neither half takes it, nor the other half a moment later.
@@ -54064,5 +54066,251 @@ mod sorted_by_activity {
             panel_text(&harness.frame()).contains(&label),
             "a sorted list did not say when its first row had news"
         );
+    }
+}
+
+/// What a pane with news in it wears — the agent finished, the bell rang —
+/// as against one that is asking: a badge and a count of its own, and none
+/// of the amber.
+mod unread {
+    use super::*;
+    use crate::terminal_model::TerminalUpdate;
+
+    /// How many unread badges are drawn, with `width` across: a row's dot
+    /// or a heading's count.
+    fn badges(scene: &Scene, width: f32) -> usize {
+        visible_rects(scene)
+            .filter(|(rect, bounds)| {
+                rect.corner_radius.get_top_left() == Radius::Percentage(50.)
+                    && rect.background == Fill::Solid(theme().accent_fill())
+                    && (bounds.width() - width).abs() < 0.5
+            })
+            .count()
+    }
+
+    /// A row's dot.
+    const DOT: f32 = 8.;
+    /// A heading's count, which fills the close button's square.
+    const COUNT: f32 = crate::workspace::CLOSE_BUTTON_SIZE;
+
+    fn says(harness: &mut Harness, pane: PaneId, status: AgentStatus) {
+        let update = TerminalUpdate::Agent {
+            session: None,
+            pane,
+            status,
+            title: None,
+            message: None,
+        };
+        harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&update, ctx));
+    }
+
+    /// A panel of `tabs`, with the pane of the first — which is not the one
+    /// being looked at.
+    fn panel(tabs: usize) -> (Harness, PaneId) {
+        let harness = Harness::panel(tabs);
+        let away = harness.panes_of(harness.tab_ids()[0])[0];
+        (harness, away)
+    }
+
+    #[test]
+    fn an_agent_that_finished_unseen_is_unread_and_not_amber() {
+        // The case the split is for. An agent that is done is waiting for
+        // nobody, and a row washed amber for it was one more amber row to
+        // learn to ignore.
+        let (mut harness, away) = panel(2);
+        says(&mut harness, away, AgentStatus::Running);
+        let scene = harness.frame();
+        assert_eq!((washed_rows(&scene), badges(&scene, DOT)), (0, 0));
+
+        says(&mut harness, away, AgentStatus::Idle);
+
+        let scene = harness.frame();
+        assert_eq!(washed_rows(&scene), 0, "a finished agent's row is amber");
+        assert_eq!(badges(&scene, DOT), 1, "its row wears no badge");
+        let text = frame_text(&scene);
+        assert!(text.contains("1 unread"), "{text}");
+        assert!(!text.contains(" waiting"), "{text}");
+        let shown = harness.workspace.read(&harness.app, |workspace, _| {
+            workspace.tabs().pane(away).map(Pane::status)
+        });
+        assert_eq!(shown, Some(AgentStatus::Idle), "its dot says it asks");
+    }
+
+    #[test]
+    fn looking_reads_it() {
+        let (mut harness, away) = panel(2);
+        says(&mut harness, away, AgentStatus::Running);
+        says(&mut harness, away, AgentStatus::Idle);
+        assert_eq!(badges(&harness.frame(), DOT), 1);
+
+        harness.dispatch_action(TabAction::FocusPane(away));
+
+        let scene = harness.frame();
+        assert_eq!(badges(&scene, DOT), 0);
+        assert!(!frame_text(&scene).contains(" unread"));
+    }
+
+    #[test]
+    fn an_agent_that_asks_is_amber_and_wears_no_badge() {
+        // One thing at a time: the question outranks the news of it.
+        let (mut harness, away) = panel(2);
+        says(&mut harness, away, AgentStatus::NeedsInput);
+
+        let scene = harness.frame();
+        assert_eq!((washed_rows(&scene), badges(&scene, DOT)), (1, 0));
+        let text = frame_text(&scene);
+        assert!(text.contains("1 waiting"), "{text}");
+        assert!(!text.contains(" unread"), "{text}");
+    }
+
+    #[test]
+    fn an_agent_that_failed_unseen_keeps_its_red_and_is_unread() {
+        let (mut harness, away) = panel(2);
+        says(&mut harness, away, AgentStatus::Running);
+        says(&mut harness, away, AgentStatus::Failed);
+
+        let scene = harness.frame();
+        assert_eq!((washed_rows(&scene), badges(&scene, DOT)), (0, 1));
+        let shown = harness.workspace.read(&harness.app, |workspace, _| {
+            workspace.tabs().pane(away).map(Pane::status)
+        });
+        assert_eq!(shown, Some(AgentStatus::Failed));
+    }
+
+    #[test]
+    fn the_chip_counts_the_two_apart_and_no_pane_twice() {
+        let (mut harness, _) = panel(4);
+        let tabs = harness.tab_ids();
+        let panes: Vec<PaneId> = tabs.iter().map(|tab| harness.panes_of(*tab)[0]).collect();
+        says(&mut harness, panes[0], AgentStatus::NeedsInput);
+        for pane in &panes[1..3] {
+            says(&mut harness, *pane, AgentStatus::Running);
+            says(&mut harness, *pane, AgentStatus::Idle);
+        }
+        // Rang as well as asked: still one pane, and it is asking.
+        let bell = TerminalUpdate::Bell {
+            pane: panes[0],
+            while_running: false,
+        };
+        harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&bell, ctx));
+
+        let text = frame_text(&harness.frame());
+        assert!(
+            text.contains("1 waiting") && text.contains("2 unread"),
+            "{text}"
+        );
+        let all = harness.workspace.read(&harness.app, |workspace, _| {
+            crate::plugins::tabs::waiting_count(workspace)
+        });
+        assert_eq!(all, 3, "the window's title counts every pane to look at");
+    }
+
+    #[test]
+    fn the_next_waiting_chord_visits_an_unread_pane() {
+        let (mut harness, away) = panel(2);
+        says(&mut harness, away, AgentStatus::Running);
+        says(&mut harness, away, AgentStatus::Idle);
+
+        harness.run_command("crook/tabs/next-waiting");
+
+        assert_eq!(harness.focused_pane_id(), Some(away));
+    }
+
+    #[test]
+    fn a_folded_group_counts_the_unread_rows_it_hides_and_is_not_washed() {
+        // Three members, the last of them the one being looked at.
+        let (mut harness, group) = Harness::grouped_panel(2);
+        let first = harness.tab_ids()[0];
+        harness.dispatch_action(TabAction::NewInGroupOf(first));
+        let members = harness.members_of(group);
+        let hidden: Vec<PaneId> = members
+            .iter()
+            .map(|tab| harness.panes_of(*tab)[0])
+            .filter(|pane| Some(*pane) != harness.focused_pane_id())
+            .collect();
+        assert!(hidden.len() >= 2, "two members nobody is looking at");
+        for pane in &hidden[..2] {
+            harness.update_session(*pane, |session| {
+                session.attention = Some(Attention::StatusChange);
+            });
+        }
+
+        // Open, the rows say it themselves and the heading says nothing.
+        let scene = harness.frame();
+        assert_eq!((badges(&scene, DOT), badges(&scene, COUNT)), (2, 0));
+
+        harness.dispatch_action(TabAction::ToggleGroup(group));
+        let scene = harness.frame();
+        let heading = panel_heading(&scene);
+        assert_eq!((badges(&scene, DOT), badges(&scene, COUNT)), (0, 1));
+        assert!(
+            !heading_is_washed(&scene, heading),
+            "a heading hiding only news is amber"
+        );
+        assert!(panel_text(&scene).contains('2'), "{}", panel_text(&scene));
+    }
+
+    #[test]
+    fn the_count_on_a_heading_stops_at_nine() {
+        use crate::workspace::tabs_panel::unread_count_label as label;
+        assert_eq!((label(1), label(9), label(10), label(120)), {
+            (
+                "1".to_owned(),
+                "9".to_owned(),
+                "9+".to_owned(),
+                "9+".to_owned(),
+            )
+        });
+    }
+
+    #[test]
+    fn unread_finds_the_rows_with_a_badge_and_waiting_does_not() {
+        let mut harness = Harness::panel(3);
+        let panes = harness.pane_ids();
+        for pane in &panes {
+            harness.update_session(*pane, |session| {
+                session.working_directory = Some(PathBuf::from("/"));
+            });
+        }
+        harness.update_session(panes[0], |session| {
+            session.derived_title = Some("kettle".to_owned());
+            session.attention = Some(Attention::Bell);
+        });
+        harness.update_session(panes[1], |session| {
+            session.derived_title = Some("cocoa".to_owned());
+            session.status = AgentStatus::NeedsInput;
+        });
+
+        for (word, found, lost) in [
+            ("unread", "kettle", "cocoa"),
+            ("waiting", "cocoa", "kettle"),
+        ] {
+            harness.click_panel_search();
+            harness.type_text(word);
+            let text = panel_text(&harness.frame());
+            assert!(
+                text.contains(found) && !text.contains(lost),
+                "{word}: {text:?}"
+            );
+            harness.press("escape", Modifiers::default(), "");
+        }
+    }
+
+    #[test]
+    fn the_menu_marks_an_unread_row_as_read() {
+        let (mut harness, away) = panel(2);
+        let tab = harness.tab_ids()[0];
+        says(&mut harness, away, AgentStatus::Running);
+        says(&mut harness, away, AgentStatus::Idle);
+
+        harness.open_tab_menu_on(tab, away);
+        assert!(tab_menu_offers(&harness.frame(), "Mark as read"));
+        harness.run_command("crook/tabs/mark-waiting");
+
+        let scene = harness.frame();
+        assert_eq!(badges(&scene, DOT), 0);
+        assert_eq!(washed_rows(&scene), 0, "reading a row marked it as waiting");
+        harness.open_tab_menu_on(tab, away);
+        assert!(tab_menu_offers(&harness.frame(), "Mark as waiting"));
     }
 }

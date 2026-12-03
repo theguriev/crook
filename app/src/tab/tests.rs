@@ -667,11 +667,11 @@ fn a_session_is_working_while_its_agent_runs_or_waits_or_its_shell_runs_a_comman
     assert!(session.is_working(), "a command the shell is running");
     session.running_command = None;
 
-    // The bell makes the dot say "waiting", and the shell under it is still
-    // only a prompt.
-    session.attention = Some(Attention::Bell);
+    // A person's mark makes the dot say "waiting", and the shell under it is
+    // still only a prompt.
+    session.marked = true;
     assert_eq!(session.shown_status(), AgentStatus::NeedsInput);
-    assert!(!session.is_working(), "a prompt that rang");
+    assert!(!session.is_working(), "a prompt somebody marked");
 }
 
 #[test]
@@ -3246,4 +3246,49 @@ mod sorted_by_activity {
 
         assert_eq!(order(&strip), arranged);
     }
+}
+
+#[test]
+fn news_nobody_has_seen_is_unread_and_a_question_is_asking_and_never_both() {
+    let mut session = AgentSession::new("shell");
+    assert!(!session.is_unread(false) && !session.is_asking(false));
+
+    // The agent stopped, the bell rang, a notification came: news. The dot
+    // goes on saying what the agent said.
+    for attention in [
+        Attention::StatusChange,
+        Attention::Bell,
+        Attention::Notification("tests passed".to_owned()),
+    ] {
+        session.attention = Some(attention.clone());
+        assert!(session.is_unread(false), "{attention:?}");
+        assert!(!session.is_asking(false), "{attention:?}");
+        assert!(session.is_waiting(false), "{attention:?}");
+        assert_eq!(session.shown_status(), AgentStatus::Idle, "{attention:?}");
+        // The desktop is told as it always was.
+        assert_eq!(
+            session.notified_status(),
+            AgentStatus::NeedsInput,
+            "{attention:?}"
+        );
+        // The pane being looked at is neither.
+        assert!(!session.is_unread(true) && !session.is_waiting(true));
+    }
+
+    // A question outranks the news of it.
+    session.status = AgentStatus::NeedsInput;
+    assert!(session.is_asking(false) && !session.is_unread(false));
+    session.status = AgentStatus::Idle;
+
+    // So does a person's own mark.
+    session.marked = true;
+    assert!(session.is_asking(false) && !session.is_unread(false));
+    assert_eq!(session.shown_status(), AgentStatus::NeedsInput);
+    session.marked = false;
+
+    // Failed and unseen: red, and unread.
+    session.status = AgentStatus::Failed;
+    assert!(session.is_unread(false));
+    assert_eq!(session.shown_status(), AgentStatus::Failed);
+    assert_eq!(session.notified_status(), AgentStatus::Failed);
 }

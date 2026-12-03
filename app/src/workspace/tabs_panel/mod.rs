@@ -95,6 +95,8 @@ mod row;
 pub(crate) mod search;
 
 #[cfg(test)]
+pub(super) use row::unread_count_label;
+#[cfg(test)]
 pub(super) use row::waiting_wash;
 
 /// How wide the panel is until its edge is dragged. See [`edge`].
@@ -1012,6 +1014,12 @@ fn heading(
         .map(|rollup| rollup.status)
         .filter(|status| *status != AgentStatus::Idle)
         .map(|status| crate::plugins::tabs::status_mark(workspace, status));
+    // Folded only, as the wash is: an open group's unread rows wear their
+    // own badges a line below, and a heading that counted them as well
+    // would be saying each of them twice.
+    let unread = rollup
+        .map(|rollup| rollup.unread)
+        .filter(|unread| collapsed && *unread > 0);
 
     Hoverable::new(chrome.heading.clone(), move |mouse| {
         let hovered = mouse.is_hovered();
@@ -1080,6 +1088,7 @@ fn heading(
                 close.clone(),
                 hovered,
                 close_named,
+                unread.map(|unread| row::unread_badge(Some(unread), ui)),
             ))
             .finish(),
         )

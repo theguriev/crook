@@ -309,14 +309,21 @@ fn matches(workspace: &Workspace, app: &AppContext, query: &Query, tab: &Tab, pa
 /// the dot's. A pane on screen whose dot says needs input has no status word
 /// at all, which is deliberate: the person is already looking at it.
 ///
+/// `unread` is the badge's rule the same way: a row with news on it that
+/// asks for nothing, which `waiting` no longer finds because it is no longer
+/// amber.
+///
 /// Matched as substrings like every other word here, so `wait` finds a
 /// waiting row and `fail` a failed one. A whole-word rule for these five alone
 /// would be a second matcher inside the first, and the settings page already
 /// decided against fuzzy for the same box.
 fn status_words(session: &AgentSession, active: bool) -> Vec<&'static str> {
     let mut words = Vec::with_capacity(2);
-    if session.is_waiting(active) {
+    if session.is_asking(active) {
         words.extend(["waiting", "needs-input"]);
+    }
+    if session.is_unread(active) {
+        words.push("unread");
     }
     match session.shown_status() {
         AgentStatus::Idle => words.push("idle"),

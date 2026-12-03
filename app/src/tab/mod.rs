@@ -925,38 +925,84 @@ impl AgentSession {
         self.attention.is_some() || self.marked
     }
 
-    /// What the row's dot says, which is the status with one exception: a
-    /// pane that asked for attention and has no status of its own to show
-    /// it with is shown as needing input, because a bell in a pane nobody is
-    /// looking at is a program saying exactly that. A running agent that rang
-    /// stays running — the ring is remembered in [`Self::attention`] and the
-    /// dot keeps saying what the agent said.
+    /// Whether the pane is asking a person for something: its agent said it
+    /// needs input, its hook is waiting on a question ([`Self::asking`]), or
+    /// the person marked it to come back to.
     ///
-    /// And a question the agent's hook is waiting on ([`Self::asking`]) is
-    /// needs input whatever the agent last said: its dialog is up, and the
-    /// running its hooks said before it is over until it is answered.
+    /// The amber half of [`Self::asks_for_a_look`]. The other half is news
+    /// nobody has read — see [`Self::is_unread`] — and the two are told
+    /// apart the way a chat list tells a mention from an unread message: an
+    /// agent that finished while nobody looked is not waiting for anyone, and
+    /// a row that says it is teaches a person to stop believing the amber.
+    pub fn asks(&self) -> bool {
+        self.status == AgentStatus::NeedsInput || self.asking.is_some() || self.marked
+    }
+
+    /// What the row's dot says, which is the status with two exceptions.
+    ///
+    /// A pane the person marked as waiting and that has no status of its own
+    /// to show it with is shown as needing input: the mark is the person
+    /// saying exactly that. And a question the agent's hook is waiting on
+    /// ([`Self::asking`]) is needs input whatever the agent last said: its
+    /// dialog is up, and the running its hooks said before it is over until
+    /// it is answered.
+    ///
+    /// Attention alone changes nothing here. A bell, a notification or an
+    /// agent that stopped behind the person's back is unread, not asking —
+    /// the dot keeps saying what the agent said, and the row's badge says
+    /// there is something to read. See [`Self::is_unread`].
     pub fn shown_status(&self) -> AgentStatus {
         match self.status {
             _ if self.asking.is_some() => AgentStatus::NeedsInput,
-            AgentStatus::Idle if self.asks_for_a_look() => AgentStatus::NeedsInput,
+            AgentStatus::Idle if self.marked => AgentStatus::NeedsInput,
+            status => status,
+        }
+    }
+
+    /// The status a desktop notification is decided on: [`Self::shown_status`],
+    /// but that a pane with no status of its own and something unseen in it
+    /// counts as needing input.
+    ///
+    /// The row tells unread from asking; the desktop cannot. A notice is one
+    /// line posted to somebody who is in another window, and "the agent
+    /// stopped" and "the bell rang" are both worth that line — so what posts
+    /// one is what posted one before the row learned the difference.
+    pub fn notified_status(&self) -> AgentStatus {
+        match self.shown_status() {
+            AgentStatus::Idle if self.attention.is_some() => AgentStatus::NeedsInput,
             status => status,
         }
     }
 
     /// Whether this pane is waiting on the person who is not looking at it.
     ///
-    /// The count in the header and the tab the "next waiting" chord goes to:
-    /// something happened here unseen, the person marked it to come back to,
-    /// or the agent said it needs input and is still saying so — or its hook
-    /// is waiting on a question ([`Self::asking`]). `active` is
+    /// The count in the window's title and the tab the "next waiting" chord
+    /// goes to: something happened here unseen, the person marked it to come
+    /// back to, or the agent said it needs input and is still saying so — or
+    /// its hook is waiting on a question ([`Self::asking`]). `active` is
     /// whether the pane is the one being looked at — the one with the
     /// keyboard, in a window that has the desktop's — and a pane that is can
     /// wait for nobody.
+    ///
+    /// Either [`Self::is_asking`] or [`Self::is_unread`], and never both.
     pub fn is_waiting(&self, active: bool) -> bool {
-        !active
-            && (self.asks_for_a_look()
-                || self.status == AgentStatus::NeedsInput
-                || self.asking.is_some())
+        !active && (self.asks() || self.attention.is_some())
+    }
+
+    /// Whether this pane is asking the person who is not looking at it for
+    /// something: the amber wash on its row. See [`Self::asks`].
+    pub fn is_asking(&self, active: bool) -> bool {
+        !active && self.asks()
+    }
+
+    /// Whether something happened here that nobody has seen and that asks
+    /// for nothing: the agent finished or failed, the bell rang, a
+    /// notification arrived. The badge on its row.
+    ///
+    /// Not while the pane [`asks`](Self::asks): a question outranks the news,
+    /// and the row says one thing at a time.
+    pub fn is_unread(&self, active: bool) -> bool {
+        !active && self.attention.is_some() && !self.asks()
     }
 
     /// Whether closing this pane would end work somebody has not finished
@@ -970,9 +1016,9 @@ impl AgentSession {
     /// and opens no block. A build or an `ssh` session is work too, for the
     /// same reason a conversation is: the pane's pty ends it.
     ///
-    /// [`Self::status`] and never [`Self::shown_status`], which turns a bell
-    /// in an idle shell into a waiting dot. A shell at its prompt that rang
-    /// is not something a close can take away from anyone. A failed agent has
+    /// [`Self::status`] and never [`Self::shown_status`], which turns a mark
+    /// on an idle shell into a waiting dot. A shell at its prompt that
+    /// somebody marked is not something a close can take away from anyone. A failed agent has
     /// stopped, and so has one that went idle.
     pub fn is_working(&self) -> bool {
         matches!(self.status, AgentStatus::Running | AgentStatus::NeedsInput)

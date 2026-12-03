@@ -181,15 +181,31 @@ pub(super) fn render(
     // case `group_rollup` exists for when a fold hides the row. The active
     // tab's panes are all on screen, so its row still never is.
     let is_waiting = match options.granularity {
-        Granularity::Panes => session.is_waiting(is_selected),
+        Granularity::Panes => session.is_asking(is_selected),
         Granularity::Tabs => {
             !strip.is_active(tab)
                 && tab_data
                     .panes()
                     .iter()
-                    .any(|pane| pane.session().is_waiting(false))
+                    .any(|pane| pane.session().is_asking(false))
         }
     };
+    // News nobody has read, which asks for nothing: the agent finished or
+    // failed, the bell rang, a notification came. A badge and no wash — a
+    // chat list's unread dot — because a row that turns amber for an agent
+    // that is merely done teaches a person to stop reading amber as "it is
+    // waiting for me". Never both: a row that asks says only that.
+    let is_unread = !is_waiting
+        && match options.granularity {
+            Granularity::Panes => session.is_unread(is_selected),
+            Granularity::Tabs => {
+                !strip.is_active(tab)
+                    && tab_data
+                        .panes()
+                        .iter()
+                        .any(|pane| pane.session().is_unread(false))
+            }
+        };
 
     // Under `Tabs` the row stands for its whole tab, so its close button
     // closes the tab. Under `Panes` it closes the pane it names, and the tab
@@ -327,6 +343,7 @@ pub(super) fn render(
                     close_state.clone(),
                     show_close,
                     close_named,
+                    is_unread.then(|| unread_badge(None, ui)),
                 ))
                 .finish(),
             is_selected,
@@ -691,8 +708,64 @@ pub(super) const CLOSE_TAB_TIP: TipKey = TipKey::new("close-tab");
 /// A group heading's.
 pub(super) const CLOSE_GROUP_TIP: TipKey = TipKey::new("close-group");
 
-/// A fixed square, holding the close button or holding nothing, and the card
-/// that names the button.
+/// How wide the badge on a row with something unread is: half the slot it
+/// sits in, so it reads as a dot beside the row's time and not as a second
+/// status disc.
+const UNREAD_DOT: f32 = 8.;
+
+/// The badge a row wears while something in it is unread — a dot — and a
+/// folded group's heading wears for the rows it hides, with `count` of them
+/// written on it.
+///
+/// The accent and not the amber: it is the colour of something to read, and
+/// the amber is kept for a row that is waiting for an answer. Told from the
+/// status disc by where it is — the far end of the row, where the close
+/// button comes up under the pointer — and not by its colour alone.
+pub(super) fn unread_badge(count: Option<usize>, ui: FamilyId) -> Box<dyn Element> {
+    let fill = theme().accent_fill();
+    let Some(count) = count else {
+        return Align::new(
+            ConstrainedBox::new(
+                Container::new(Empty::new().finish())
+                    .with_background_color(fill)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+                    .finish(),
+            )
+            .with_width(UNREAD_DOT)
+            .with_height(UNREAD_DOT)
+            .finish(),
+        )
+        .finish();
+    };
+    Container::new(
+        Align::new(
+            Text::new(unread_count_label(count), ui, crate::style::text::CAPTION)
+                .with_color(theme().ink_on(fill))
+                .finish(),
+        )
+        .finish(),
+    )
+    .with_background_color(fill)
+    .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+    .finish()
+}
+
+/// What the count on a heading's badge says: the number, while it is one
+/// digit, and `9+` past that — the badge is the size of the close button it
+/// trades places with, and holds two characters.
+pub(in crate::workspace) fn unread_count_label(count: usize) -> String {
+    match count {
+        0..=9 => count.to_string(),
+        _ => "9+".to_owned(),
+    }
+}
+
+/// A fixed square, holding the close button, or `badge` while the button is
+/// not drawn, or nothing, and the card that names the button.
+///
+/// The badge and the button share the square because they are never wanted
+/// together: the button comes up under the pointer or on the row in front,
+/// and a row somebody is pointing at or looking at is one they are reading.
 ///
 /// A group's heading takes the same one: it is the same gesture on the same
 /// kind of thing, and a second close button drawn a second way is how the two
@@ -702,6 +775,7 @@ pub(super) fn close_slot(
     state: MouseStateHandle,
     visible: bool,
     named: Named,
+    badge: Option<Box<dyn Element>>,
 ) -> Box<dyn Element> {
     let inner: Box<dyn Element> = if visible {
         let button = Hoverable::new(state, move |state| {
@@ -732,7 +806,7 @@ pub(super) fn close_slot(
         .finish();
         named.wrap(button).finish()
     } else {
-        Empty::new().finish()
+        badge.unwrap_or_else(|| Empty::new().finish())
     };
 
     ConstrainedBox::new(inner)

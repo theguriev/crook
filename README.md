@@ -369,7 +369,8 @@ Twenty-two features, and the page that configures them:
   the Dock, that would be your home directory every time.
   Above the list is a **search box**, Telegram's way round: it
   filters the rows by what a tab is running, where it is working, the branch it is on and its
-  status word — `waiting` is the amber rows, and `running`, `failed` and `idle` are the dot's —
+  status word — `waiting` is the amber rows, `unread` the ones with a badge, and `running`,
+  `failed` and `idle` are the dot's —
   and filters nothing else — the active tab stays active and a filtered-out tab goes on
   printing.
   `cmd-k` (`ctrl-shift-k` off macOS) puts the keyboard in it from anywhere in the window,
@@ -723,8 +724,13 @@ Twenty-two features, and the page that configures them:
   after you glance at it. Looking means the pane has the keyboard *and* the window is the one
   in front: in a window behind another application even the pane with the keyboard is nobody's,
   so the agent in the only pane you have is waiting like any other when it stops to ask, and
-  coming back to the window is the glance. A row that is waiting for you is washed amber, the
-  header counts them in a chip that goes to the next one when pressed, and `cmd-j`
+  coming back to the window is the glance. A row that is waiting for you — its agent stopped
+  to ask, or you marked it — is washed amber. A row with news that asks for nothing — its
+  agent finished or failed, a program rang the bell or sent a notification — is **unread**, the
+  way a chat is: a badge at its far end and no amber, and its dot goes on saying what the agent
+  said. A folded group's heading counts the unread rows it hides. The
+  header counts the two apart, "N waiting" and "N unread", in a chip that goes to the next one
+  when pressed, and `cmd-j`
   (`ctrl-shift-j` off macOS) does the same from the keyboard, round the list in the panel's
   order. The window is named after the tab it shows, with that count in front —
   `(1 waiting) bisect the flaky test — Crook` — so a switcher or a taskbar tells three Crooks
@@ -733,8 +739,9 @@ Twenty-two features, and the page that configures them:
   macOS, the urgency hint goes up on X11, an activation request goes to a Wayland compositor
   that takes them and the taskbar button flashes on Windows — a request for a look, not a
   notification, and it is taken back when the window comes to the front. On Linux, and on macOS
-  from Crook.app, a pane whose row turns amber while the window is behind something else — its
-  agent stops to ask or says it is done, or a program rings the bell — also posts a desktop
+  from Crook.app, a pane whose row turns amber or unread while the window is behind something
+  else — its agent stops to ask or says it is done, or a program rings the bell — also posts a
+  desktop
   notification, titled `Crook — <tab>` with the agent's question under it, at most once every
   thirty seconds for a pane nobody has come back to, through `notify-send` on the session bus or
   a Mac's Notification Center (which asks you once, the first time a pane waits for you or
@@ -1015,7 +1022,7 @@ Twenty-two features, and the page that configures them:
   **Marking** a tab washes
   its row amber and counts it with the ones waiting for you, for a tab you mean to come back
   to: it stays until you arrive at the pane or clear it from the same entry, and it never
-  answers for the agent. **Why this status** hangs a panel off the menu that says in words
+  answers for the agent. On an unread row the same entry is **Mark as read**. **Why this status** hangs a panel off the menu that says in words
   what the dot cannot: what the agent said and when, what asked for a look — a bell, a
   notification, a mark — and what the shell is running. The three closes after close tab are
   Chrome's, read down the list rather than across it: they leave pinned tabs where they are,

@@ -358,7 +358,7 @@ description of something that was never built.
 
   - **`Event::Bell`, and `Capability::WatchBells` to hear it.** BEL is what such a program
     rings when it wants somebody back, and Crook already listened for it — `TerminalUpdate::Bell`
-    is what paints a background tab amber. A second capability rather than a widening of
+    is what marks a background tab unread. A second capability rather than a widening of
     `WatchCommands`, because it is a weaker thing to agree to and a different one: a bell
     carries no exit status and no sight of what ran.
 
