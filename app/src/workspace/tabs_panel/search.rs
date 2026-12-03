@@ -325,6 +325,9 @@ fn status_words(session: &AgentSession, active: bool) -> Vec<&'static str> {
     if session.is_unread(active) {
         words.push("unread");
     }
+    if session.muted {
+        words.push("muted");
+    }
     match session.shown_status() {
         AgentStatus::Idle => words.push("idle"),
         AgentStatus::Running => words.push("running"),

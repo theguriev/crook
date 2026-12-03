@@ -6585,6 +6585,7 @@ fn a_tabs_menu_is_the_entries_its_plugins_put_in_it() {
         [
             "crook/tabs/pin-tab",
             "crook/tabs/mark-waiting",
+            "crook/tabs/mute",
             "crook/tabs/explain-status",
             "crook/tabs/answer-waiting",
             "crook/tabs/new-group-with-tab",
@@ -54382,5 +54383,181 @@ mod preview {
 
         let text = panel_text(&harness.frame());
         assert!(text.contains("Rang the bell"), "{text}");
+    }
+}
+
+mod muted {
+    //! "Mute" on a row: the pane goes on as it was and calls for nobody.
+
+    use super::*;
+    use crate::notify::{Notice, Notifier};
+    use crate::terminal_model::TerminalUpdate;
+
+    /// A row's unread dot, drawn in `fill`.
+    fn dots(scene: &Scene, fill: Color) -> usize {
+        visible_rects(scene)
+            .filter(|(rect, bounds)| {
+                rect.corner_radius.get_top_left() == Radius::Percentage(50.)
+                    && rect.background == Fill::Solid(fill)
+                    && (bounds.width() - 8.).abs() < 0.5
+            })
+            .count()
+    }
+
+    fn says(harness: &mut Harness, pane: PaneId, status: AgentStatus) {
+        let update = TerminalUpdate::Agent {
+            session: None,
+            pane,
+            status,
+            title: None,
+            message: None,
+        };
+        harness.workspace_update(|workspace, ctx| workspace.apply_terminal_update(&update, ctx));
+    }
+
+    /// Mutes the row of `pane` from its menu, or lets it call again.
+    fn mute(harness: &mut Harness, pane: PaneId) {
+        let tab = harness
+            .workspace
+            .read(&harness.app, |workspace, _| workspace.tabs().tab_of(pane))
+            .expect("the pane is in a tab");
+        harness.open_tab_menu_on(tab, pane);
+        harness.run_command("crook/tabs/mute");
+    }
+
+    fn is_muted(harness: &Harness, pane: PaneId) -> bool {
+        harness.workspace.read(&harness.app, |workspace, _| {
+            workspace
+                .tabs()
+                .pane(pane)
+                .is_some_and(|pane| pane.session().muted)
+        })
+    }
+
+    #[test]
+    fn the_entry_mutes_and_the_same_entry_takes_it_back() {
+        let mut harness = Harness::panel(2);
+        let away = harness.panes_of(harness.tab_ids()[0])[0];
+
+        mute(&mut harness, away);
+        assert!(is_muted(&harness, away));
+        assert_eq!(harness.tab_menu_row(), None, "the menu stayed up");
+
+        mute(&mut harness, away);
+        assert!(!is_muted(&harness, away));
+    }
+
+    #[test]
+    fn its_news_is_a_grey_badge_that_no_chip_counts() {
+        let mut harness = Harness::panel(2);
+        let away = harness.panes_of(harness.tab_ids()[0])[0];
+        mute(&mut harness, away);
+
+        says(&mut harness, away, AgentStatus::Running);
+        says(&mut harness, away, AgentStatus::Idle);
+
+        let scene = harness.frame();
+        assert_eq!(dots(&scene, theme().accent_fill()), 0, "it calls");
+        assert_eq!(dots(&scene, theme().text_muted), 1, "it says nothing");
+        let text = frame_text(&scene);
+        assert!(!text.contains(" unread"), "{text}");
+        let (waiting, next) = harness.workspace.read(&harness.app, |workspace, _| {
+            (
+                crate::plugins::tabs::waiting_count(workspace),
+                crate::plugins::tabs::next_waiting(workspace),
+            )
+        });
+        assert_eq!((waiting, next), (0, None));
+    }
+
+    #[test]
+    fn a_question_in_it_is_still_amber() {
+        // The agent is stopped until somebody answers. Muting is about
+        // being called, and a row that hid a stopped agent would hide the
+        // one thing that cannot wait.
+        let mut harness = Harness::panel(2);
+        let away = harness.panes_of(harness.tab_ids()[0])[0];
+        mute(&mut harness, away);
+
+        says(&mut harness, away, AgentStatus::NeedsInput);
+
+        let scene = harness.frame();
+        assert_eq!(washed_rows(&scene), 1);
+        assert!(frame_text(&scene).contains("1 waiting"));
+    }
+
+    #[test]
+    fn nothing_that_happens_in_it_lifts_its_tab() {
+        let mut harness = Harness::new(3);
+        harness.dispatch_option(OptionsAction::ToggleSortByActivity);
+        let tabs = harness.tab_ids();
+        let panes = harness.pane_ids();
+        mute(&mut harness, panes[2]);
+
+        says(&mut harness, panes[2], AgentStatus::Running);
+        says(&mut harness, panes[2], AgentStatus::Idle);
+        assert_eq!(harness.tab_ids(), tabs, "a muted tab rose");
+
+        mute(&mut harness, panes[2]);
+        says(&mut harness, panes[2], AgentStatus::Running);
+        assert_eq!(harness.tab_ids(), [tabs[2], tabs[0], tabs[1]]);
+    }
+
+    #[derive(Clone, Default)]
+    struct Posted(Rc<RefCell<Vec<Notice>>>);
+
+    impl Notifier for Posted {
+        fn post(&self, notice: Notice, _: &Background) {
+            self.0.borrow_mut().push(notice);
+        }
+    }
+
+    #[test]
+    fn it_posts_nothing_to_the_desktop() {
+        let mut harness = Harness::new(2);
+        let posted = Posted::default();
+        let notifier = Rc::new(posted.clone());
+        harness.workspace_update(|workspace, _| workspace.set_notifier(notifier));
+        let panes = harness.pane_ids();
+        mute(&mut harness, panes[0]);
+        harness.workspace_update(|workspace, ctx| workspace.set_window_focused(false, ctx));
+
+        says(&mut harness, panes[0], AgentStatus::NeedsInput);
+        assert_eq!(posted.0.borrow().len(), 0, "a muted pane posted");
+
+        // The same from a pane that is not, so that the silence above is
+        // the mute's and not the harness's.
+        says(&mut harness, panes[1], AgentStatus::NeedsInput);
+        assert_eq!(posted.0.borrow().len(), 1);
+    }
+
+    #[test]
+    fn under_tabs_the_entry_mutes_every_pane_of_the_tab() {
+        let mut harness = Harness::panel(2);
+        harness.dispatch_option(OptionsAction::SetGranularity(Granularity::Tabs));
+        harness.dispatch_action(TabAction::Split(Direction::Right));
+        let tab = harness.active_id();
+        let panes = harness.panes_of(tab);
+        assert_eq!(panes.len(), 2);
+
+        mute(&mut harness, panes[0]);
+
+        assert!(panes.iter().all(|pane| is_muted(&harness, *pane)));
+    }
+
+    #[test]
+    fn it_comes_back_muted_with_the_window() {
+        let mut pane = Pane::new("agent");
+        pane.session_mut().muted = true;
+        let snapshot = crate::session::PaneSnapshot::of(&pane);
+        let json = serde_json::to_string(&snapshot).expect("it serializes");
+        assert!(json.contains("\"muted\":true"), "{json}");
+        let read: crate::session::PaneSnapshot = serde_json::from_str(&json).expect("it reads");
+        assert!(read.restore().session().muted);
+
+        // And a pane that is not leaves the key out, and reads without it.
+        let plain = serde_json::to_string(&crate::session::PaneSnapshot::of(&Pane::new("agent")))
+            .expect("it serializes");
+        assert!(!plain.contains("muted"), "{plain}");
     }
 }

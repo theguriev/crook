@@ -123,7 +123,7 @@ use crate::git::GitFacts;
 use crate::input_keys::Platform;
 use crate::plugin::{ActionId, BuildError, Host, Plugin, Showing};
 use crate::plugins::header::HEADER_LEFT;
-use crate::settings::StatusMarks;
+use crate::settings::{Granularity, StatusMarks};
 use crate::tab::{
     AgentStatus, GroupId, PaneId, Tab, TabAction, TabColor, TabEmoji, TabId, TabStrip,
 };
@@ -460,6 +460,31 @@ impl Plugin for Tabs {
                 });
             },
         );
+
+        // One name for both directions, as "Pin tab" has. The row under the
+        // menu is a pane where the list shows panes and a whole tab where it
+        // shows tabs, and what is muted is what the row stands for: a tab
+        // whose other pane still called would not be muted to the person
+        // who muted it.
+        host.register_command(action("mute"), "Mute tab", |workspace, ctx| {
+            let Some((tab, pane)) = workspace.menu_target() else {
+                return;
+            };
+            let Some(open) = workspace.tabs().pane(pane) else {
+                return;
+            };
+            let muted = !open.session().muted;
+            let panes: Vec<PaneId> = match workspace.options().granularity {
+                Granularity::Panes => vec![pane],
+                Granularity::Tabs => workspace
+                    .tabs()
+                    .get(tab)
+                    .map(|tab| tab.panes().iter().map(|pane| pane.id()).collect())
+                    .unwrap_or_default(),
+            };
+            workspace.close_tab_context_menu(ctx);
+            workspace.mute(&panes, muted, ctx);
+        });
 
         // The answer to "why is this row amber", which the row itself cannot
         // give: the dot is one colour and the reasons are five. A panel that
@@ -943,6 +968,7 @@ impl Plugin for Tabs {
         // person puts on a row about how it stands in the panel, and both
         // rows say which way they will flip it.
         mark_entry(host, 1);
+        mute_entry(host, 1);
         // Under the two flags, because it is the row's own state read out:
         // what the dot says and who set it, and whether either flag did. A
         // submenu's row — a chevron, lit while the panel is up — since
@@ -1194,6 +1220,29 @@ fn mark_entry(host: &mut Host, order: i32) {
             })
         },
     );
+}
+
+/// Contributes the entry that mutes a row, the third whose label changes:
+/// "Mute" on a row that still calls, "Unmute" on one that does not.
+fn mute_entry(host: &mut Host, order: i32) {
+    let id = host.action(&action("mute"));
+
+    host.contribute(TAB_MENU_ENTRIES, "mute", order, move |workspace, _| {
+        let key = "crook/tabs/mute";
+        let muted = workspace
+            .menu_target()
+            .and_then(|(_, pane)| workspace.tabs().pane(pane))
+            .map(|pane| pane.session().muted);
+        Some(match (muted, id) {
+            (Some(muted), Some(id)) => entry(
+                workspace,
+                key,
+                if muted { "Unmute" } else { "Mute" },
+                WorkspaceAction::Run(id),
+            ),
+            _ => inert_entry(workspace, key, "Mute"),
+        })
+    });
 }
 
 /// Contributes the row of colour swatches at the foot of the menu.
@@ -1548,7 +1597,7 @@ pub fn unread_count(workspace: &Workspace) -> usize {
         .tabs()
         .panes()
         .filter(|(_, pane)| {
-            pane.session().is_unread(looking == Some(pane.id()))
+            pane.session().is_unread_aloud(looking == Some(pane.id()))
                 && !holds_a_question(workspace, pane.id())
         })
         .count()
@@ -1609,7 +1658,7 @@ pub fn group_rollup(workspace: &Workspace, group: GroupId) -> Option<GroupRollup
                     pane.status()
                 },
                 waiting,
-                unread: usize::from(pane.session().is_unread(active)),
+                unread: usize::from(pane.session().is_unread_aloud(active)),
             }
         })
         .reduce(|worst, next| GroupRollup {

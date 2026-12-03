@@ -1025,7 +1025,7 @@ Twenty-two features, and the page that configures them:
   **Marking** a tab washes
   its row amber and counts it with the ones waiting for you, for a tab you mean to come back
   to: it stays until you arrive at the pane or clear it from the same entry, and it never
-  answers for the agent. On an unread row the same entry is **Mark as read**. **Why this status** hangs a panel off the menu that says in words
+  answers for the agent. On an unread row the same entry is **Mark as read**. **Mute** — **Mute tab** in the palette — stops a row calling for you, as muting a chat does: what happens in it no longer lifts its tab in a list sorted by activity, posts no desktop notification, and is counted in no chip, heading or window title. Its row wears a struck-through bell, and news nobody has read is a grey dot on it instead of the accent one. A question its agent asks still turns the row amber, since the agent is stopped until somebody answers. Muting is kept with the session, and **Unmute** on the same entry takes it back. **Why this status** hangs a panel off the menu that says in words
   what the dot cannot: what the agent said and when, what asked for a look — a bell, a
   notification, a mark — and what the shell is running. The three closes after close tab are
   Chrome's, read down the list rather than across it: they leave pinned tabs where they are,

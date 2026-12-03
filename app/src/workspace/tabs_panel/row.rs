@@ -207,6 +207,26 @@ pub(super) fn render(
             }
         };
 
+    // A muted row's badge is grey: there is something to read, and nobody
+    // is being called to read it. Under `Tabs` only while every pane with
+    // news in it is muted — one that still calls is what the badge is for.
+    let is_hushed = is_unread
+        && match options.granularity {
+            Granularity::Panes => session.muted,
+            Granularity::Tabs => !tab_data
+                .panes()
+                .iter()
+                .any(|pane| pane.session().is_unread_aloud(false)),
+        };
+
+    // What says a row is muted while there is nothing on it to read: the
+    // bell struck through, at the far end with the time. Under `Tabs` only
+    // while every pane is, as the badge has it.
+    let is_muted = match options.granularity {
+        Granularity::Panes => session.muted,
+        Granularity::Tabs => tab_data.panes().iter().all(|pane| pane.session().muted),
+    };
+
     // Under `Tabs` the row stands for its whole tab, so its close button
     // closes the tab. Under `Panes` it closes the pane it names, and the tab
     // only goes with it if that was the last one.
@@ -339,6 +359,13 @@ pub(super) fn render(
         // At the far end of the title's line, where a chat list has it, and
         // in the caption's size and the muted colour: it is read after the
         // name, by somebody asking why the row is where it is.
+        if is_muted {
+            content.add_child(
+                Icon::new(Lucide::BellOff, MUTED_ICON)
+                    .with_color(theme().text_muted)
+                    .finish(),
+            );
+        }
         if let Some(activity) = activity {
             content.add_child(
                 Text::new(activity, ui, ACTIVITY_SIZE)
@@ -353,7 +380,7 @@ pub(super) fn render(
                     close_state.clone(),
                     show_close,
                     close_named,
-                    is_unread.then(|| unread_badge(None, ui)),
+                    is_unread.then(|| unread_badge(None, is_hushed, ui)),
                 ))
                 .finish(),
             is_selected,
@@ -718,6 +745,10 @@ pub(super) const CLOSE_TAB_TIP: TipKey = TipKey::new("close-tab");
 /// A group heading's.
 pub(super) const CLOSE_GROUP_TIP: TipKey = TipKey::new("close-group");
 
+/// How big the struck-through bell on a muted row is: the caption's size,
+/// which is the size of the time it sits beside.
+const MUTED_ICON: f32 = 12.;
+
 /// How wide the badge on a row with something unread is: half the slot it
 /// sits in, so it reads as a dot beside the row's time and not as a second
 /// status disc.
@@ -731,8 +762,15 @@ const UNREAD_DOT: f32 = 8.;
 /// the amber is kept for a row that is waiting for an answer. Told from the
 /// status disc by where it is — the far end of the row, where the close
 /// button comes up under the pointer — and not by its colour alone.
-pub(super) fn unread_badge(count: Option<usize>, ui: FamilyId) -> Box<dyn Element> {
-    let fill = theme().accent_fill();
+///
+/// Grey while `hushed` — the row is muted — which is a chat list's way of
+/// saying there is something here and no hurry about it.
+pub(super) fn unread_badge(count: Option<usize>, hushed: bool, ui: FamilyId) -> Box<dyn Element> {
+    let fill = if hushed {
+        theme().text_muted
+    } else {
+        theme().accent_fill()
+    };
     let Some(count) = count else {
         return Align::new(
             ConstrainedBox::new(
