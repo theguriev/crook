@@ -5,6 +5,21 @@ lifted into the notes on the [releases page](https://github.com/theguriev/crook/
 by `release.yml`. Sections start at the first release cut that way; the ones
 before it were described on their release pages and are listed here by tag.
 
+## v2.1.0
+
+[compare changes](https://github.com/theguriev/crook/compare/v2.0.0...v2.1.0)
+
+### Features
+
+- **tabs:** Sort the list by recent activity, like a chat list ([#602](https://github.com/theguriev/crook/pull/602))
+- **tabs:** Tell unread rows from waiting ones, like a chat list ([#603](https://github.com/theguriev/crook/pull/603))
+- **tabs:** Say a row's draft and its news on its second line ([#604](https://github.com/theguriev/crook/pull/604))
+- **tabs:** Mute a row so it calls for nobody ([#605](https://github.com/theguriev/crook/pull/605))
+
+### ❤️ Contributors
+
+- Eugen Guriev ([@theguriev](https://github.com/theguriev))
+
 ## v2.0.0
 
 [compare changes](https://github.com/theguriev/crook/compare/v0.1.45...v2.0.0)
