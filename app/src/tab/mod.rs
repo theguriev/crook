@@ -514,6 +514,18 @@ pub struct AgentSession {
     /// coming back — so it outlives both, and only arriving at the pane
     /// clears it. The same command clears it early, by name.
     pub marked: bool,
+    /// Whether a person asked not to be told about this pane.
+    ///
+    /// "Mute" on the row, a chat list's: the pane goes on as it was, and
+    /// stops calling for anybody. What happens in it no longer lifts its tab
+    /// in a list sorted by activity ([`Self::touch`]), posts nothing to the
+    /// desktop, and is counted in no chip, title or heading; its row still
+    /// wears the badge for news nobody has read, in grey. A question is not
+    /// silenced on the row — the agent is stopped until it is answered, and
+    /// a row that hid that would hide the one thing that cannot wait — only
+    /// in the desktop's notice of it. Kept in the session file, and cleared
+    /// by the same command.
+    pub muted: bool,
     /// Where the agent is working.
     ///
     /// Seeded from the process's own directory, because that is where a
@@ -694,6 +706,7 @@ impl AgentSession {
             source: StatusSource::NoReport,
             attention: None,
             marked: false,
+            muted: false,
             working_directory: starting_directory(),
             remote: None,
             pull_request: None,
@@ -711,7 +724,13 @@ impl AgentSession {
     /// Never backwards. The wall clock can be set back under a running
     /// window, and a tab that had news after another must not sort under it
     /// for that.
+    ///
+    /// Nothing is recorded for a [muted](Self::muted) pane: the time is what
+    /// lifts its tab, and a muted tab keeps its place.
     pub fn touch(&mut self, at: SystemTime) {
+        if self.muted {
+            return;
+        }
         if self.last_activity.is_none_or(|last| last < at) {
             self.last_activity = Some(at);
         }
@@ -739,6 +758,7 @@ impl AgentSession {
             source,
             attention,
             marked,
+            muted,
             working_directory,
             remote,
             pull_request,
@@ -756,6 +776,7 @@ impl AgentSession {
             && std::mem::discriminant(source) == std::mem::discriminant(&other.source)
             && *attention == other.attention
             && *marked == other.marked
+            && *muted == other.muted
             && *working_directory == other.working_directory
             && *remote == other.remote
             && *pull_request == other.pull_request
@@ -984,9 +1005,11 @@ impl AgentSession {
     /// keyboard, in a window that has the desktop's — and a pane that is can
     /// wait for nobody.
     ///
-    /// Either [`Self::is_asking`] or [`Self::is_unread`], and never both.
+    /// Either [`Self::is_asking`] or [`Self::is_unread_aloud`], and never
+    /// both: a [muted](Self::muted) pane waits only while it asks, and its
+    /// news stays on its own row.
     pub fn is_waiting(&self, active: bool) -> bool {
-        !active && (self.asks() || self.attention.is_some())
+        self.is_asking(active) || self.is_unread_aloud(active)
     }
 
     /// Whether this pane is asking the person who is not looking at it for
@@ -1003,6 +1026,14 @@ impl AgentSession {
     /// and the row says one thing at a time.
     pub fn is_unread(&self, active: bool) -> bool {
         !active && self.attention.is_some() && !self.asks()
+    }
+
+    /// Whether this pane is [unread](Self::is_unread) and may say so beyond
+    /// its own row: in the header's chip, a folded heading's count, the
+    /// window's title and the "next waiting" chord. A [muted](Self::muted)
+    /// pane may not.
+    pub fn is_unread_aloud(&self, active: bool) -> bool {
+        !self.muted && self.is_unread(active)
     }
 
     /// Whether closing this pane would end work somebody has not finished

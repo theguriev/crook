@@ -10691,6 +10691,17 @@ impl Workspace {
         true
     }
 
+    /// Mutes `panes`, or lets them call again: see [`AgentSession::muted`].
+    ///
+    /// Saved at once, as a pin is: it is a thing a person set on the row,
+    /// and one they would have to set again after a crash otherwise.
+    pub(crate) fn mute(&mut self, panes: &[PaneId], muted: bool, ctx: &mut ViewContext<Self>) {
+        for pane in panes {
+            self.update_session(*pane, ctx, |session| session.muted = muted);
+        }
+        self.save_session(ctx);
+    }
+
     /// Records the pull request a pane's agent said its work is.
     ///
     /// Against the branch the pane is on *now*, and its repository, read from
@@ -11593,6 +11604,15 @@ impl Workspace {
         notice: Notice,
         ctx: &mut ViewContext<Self>,
     ) {
+        // A muted pane posts nothing, whatever it has to say: that is what
+        // muting it asked for.
+        if self
+            .tabs
+            .pane(pane)
+            .is_some_and(|pane| pane.session().muted)
+        {
+            return;
+        }
         if self.window_focused
             || !self.general().notifies_on(occasion)
             || !crate::plugins::notifications::is_on(&self.host)

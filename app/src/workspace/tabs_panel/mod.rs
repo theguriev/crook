@@ -1088,7 +1088,7 @@ fn heading(
                 close.clone(),
                 hovered,
                 close_named,
-                unread.map(|unread| row::unread_badge(Some(unread), ui)),
+                unread.map(|unread| row::unread_badge(Some(unread), false, ui)),
             ))
             .finish(),
         )

@@ -389,6 +389,25 @@ pub(super) static BELL: &[Segment] = &[
     Cubic(6.0, 12.499, 4.589, 13.956, 3.262, 15.326),
 ];
 
+/// Lucide's `bell-off`.
+pub(super) static BELL_OFF: &[Segment] = &[
+    Move(10.268, 21.0),
+    Cubic(10.6248, 21.618, 11.2864, 21.9999, 12.0, 21.9999),
+    Cubic(12.7136, 21.9999, 13.3752, 21.618, 13.732, 21.0),
+    Move(17.0, 17.0),
+    Line(4.0, 17.0),
+    Cubic(3.6048, 17.0001, 3.245, 16.766, 3.0851, 16.4045),
+    Cubic(2.9252, 16.0431, 2.994, 15.6193, 3.26, 15.327),
+    Cubic(4.59, 13.956, 6.0, 12.499, 6.0, 8.0),
+    Cubic(5.9999, 7.4098, 6.0868, 6.8228, 6.258, 6.258),
+    Move(2.0, 2.0),
+    Line(22.0, 22.0),
+    Move(8.668, 3.01),
+    Cubic(10.5063, 1.7824, 12.8799, 1.6664, 14.8292, 2.7087),
+    Cubic(16.7786, 3.751, 18.0001, 5.7895, 18.0, 8.0),
+    Cubic(18.0, 10.687, 18.77, 12.653, 19.707, 14.05),
+];
+
 /// Lucide's `circle-question-mark`.
 pub(super) static CIRCLE_QUESTION_MARK: &[Segment] = &[
     Move(22.0, 12.0),
@@ -687,6 +706,7 @@ pub(super) static TABLE: [(Lucide, &str, &[Segment]); ICONS] = [
     (Lucide::Keyboard, "keyboard", KEYBOARD),
     (Lucide::Diff, "diff", DIFF),
     (Lucide::Bell, "bell", BELL),
+    (Lucide::BellOff, "bell-off", BELL_OFF),
     (
         Lucide::CircleQuestionMark,
         "circle-question-mark",
@@ -706,7 +726,7 @@ pub(super) static TABLE: [(Lucide, &str, &[Segment]); ICONS] = [
 ];
 
 /// How many there are.
-pub const ICONS: usize = 36;
+pub const ICONS: usize = 37;
 
 /// The icons Crook draws, from Lucide.
 ///
@@ -810,6 +830,10 @@ pub enum Lucide {
     ///
     /// Lucide's [`bell`](https://lucide.dev/icons/bell).
     Bell,
+    /// A muted row: one that calls for nobody, in the tab list.
+    ///
+    /// Lucide's [`bell-off`](https://lucide.dev/icons/bell-off).
+    BellOff,
     /// The questions agents' hooks are waiting on, on the header's chip that counts them.
     ///
     /// Lucide's [`circle-question-mark`](https://lucide.dev/icons/circle-question-mark).

@@ -248,6 +248,10 @@ fn about(session: &AgentSession, now: Instant) -> Vec<String> {
         });
     }
 
+    if session.muted {
+        lines.push("Muted by you: it posts no notifications and is counted nowhere.".to_owned());
+    }
+
     lines.push(match &session.running_command {
         Some(command) => format!("The shell is running {command}."),
         None => "The shell is at a prompt.".to_owned(),

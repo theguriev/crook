@@ -410,6 +410,16 @@ pub struct PaneSnapshot {
     /// not a number reads as `None`, as [`Self::agent`]'s does.
     #[serde(deserialize_with = "seconds_or_none")]
     pub last_activity: Option<u64>,
+    /// Whether a person muted it: see
+    /// [`AgentSession::muted`](crate::tab::AgentSession). Left out of the
+    /// file for a pane that is not, and `false` for a file that predates
+    /// this key; a value that is not a boolean reads as `false`, as
+    /// [`Self::agent`]'s reads as none.
+    #[serde(
+        deserialize_with = "true_or_false",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub muted: bool,
 }
 
 impl Session {
@@ -835,6 +845,7 @@ impl PaneSnapshot {
                 .last_activity
                 .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
                 .map(|since| since.as_secs()),
+            muted: session.muted,
         }
     }
 
@@ -859,6 +870,7 @@ impl PaneSnapshot {
     fn apply(&self, pane: &mut Pane, present: &Present) {
         pane.set_flex(self.flex);
         pane.session_mut().custom_title = self.custom_title.clone();
+        pane.session_mut().muted = self.muted;
         // Whatever became of the directory: when it happened is a fact about
         // the row, not about where its shell starts.
         pane.session_mut().last_activity = self
@@ -1057,6 +1069,12 @@ fn seconds_or_none<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<u64>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_u64())
+}
+
+/// A boolean, or `false` for any other value — see [`PaneSnapshot::muted`].
+fn true_or_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_bool().unwrap_or(false))
 }
 
 /// A string, or `None` for any other value — see [`PaneSnapshot::agent`]
