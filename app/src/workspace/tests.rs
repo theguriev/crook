@@ -6366,15 +6366,24 @@ fn left_clicking_the_tab_you_are_already_in_opens_nothing() {
 
 #[test]
 fn right_clicking_it_again_takes_the_menu_down() {
+    // In a window tall enough for the menu to open below the press. A menu
+    // that does not fit there is moved up over the row, and the second press
+    // is then a press on the menu — which is what a window 640 high came to
+    // with one entry more, on the platform whose rows are a little taller.
+    const TALL: Vector2F = vec2f(1024., 900.);
     let mut harness = Harness::seeded();
-    let tab = tab_boxes(&harness.frame())[0];
+    let tab = tab_boxes(&harness.frame_sized(TALL))[0];
 
     harness.click(center(tab), MouseButton::Right);
-    harness.frame();
+    let menu = tab_menu_box(&harness.frame_sized(TALL)).expect("the press opened no menu");
+    assert!(
+        !menu.contains_point(center(tab)),
+        "the menu opened over the press, and the second one would land on it"
+    );
     harness.click(center(tab), MouseButton::Right);
 
     assert!(
-        tab_menu_box(&harness.frame()).is_none(),
+        tab_menu_box(&harness.frame_sized(TALL)).is_none(),
         "a second right press on the same row left the menu up"
     );
 }
